@@ -1,9 +1,9 @@
 import pytest
 
 from llm_bench import stats
+from llm_bench.client import RequestResult
+from llm_bench.metrics import Timing
 from llm_bench.stats import percentile
-
-
 @pytest.mark.parametrize(
     "p, expected",
     [
@@ -131,4 +131,213 @@ def test_distribution_tail_latency():
     assert result.mean == 150
     assert result.median == 100
     assert result.p95 == 400
-    assert result.p99 == 2000        
+    assert result.p99 == 2000
+
+
+
+def test_summarize_requests_mixed():
+
+    results = [
+        RequestResult(
+            model="demo",
+            timing=Timing(
+                ttft_ms=100,
+                tpot_ms=20,
+                client_duration_ms=2100,
+            ),
+            output_tokens=100,
+        ),
+
+        RequestResult(
+            model="demo",
+            timing=Timing(
+                ttft_ms=200,
+                tpot_ms=30,
+                client_duration_ms=4700,
+            ),
+            output_tokens=150,
+        ),
+
+        RequestResult(
+            model="demo",
+            timing=Timing(
+                ttft_ms=900,
+                tpot_ms=None,
+                client_duration_ms=5000,
+            ),
+            error_type="timeout",
+        ),
+    ]
+
+    summary = stats.summarize_requests(
+        results=results,
+        elapsed_s=5.0,
+    )
+
+    # Request counts
+    assert summary.total_requests == 3
+    assert summary.successful_requests == 2
+    assert summary.failed_requests == 1
+
+    # Success rate
+    assert summary.success_rate == pytest.approx(2 / 3)
+
+    # Throughput
+    assert summary.requests_per_second == pytest.approx(0.4)
+
+    assert summary.output_tokens_per_second == pytest.approx(50)
+
+    # TTFT distribution
+    assert summary.ttft.count == 2
+    assert summary.ttft.mean == 150
+
+    # TPOT distribution
+    assert summary.tpot.count == 2
+    assert summary.tpot.mean == 25
+
+    # Client duration distribution
+    assert summary.client_duration.count == 2
+    assert summary.client_duration.mean == 3400
+
+
+def test_summarize_requests_missing_tokens():
+
+    results = [
+        RequestResult(
+            model="demo",
+            timing=Timing(
+                ttft_ms=80,
+                tpot_ms=None,
+                client_duration_ms=300,
+            ),
+            output_tokens=None,
+        ),
+    ]
+
+    summary = stats.summarize_requests(
+        results=results,
+        elapsed_s=1.0,
+    )
+
+    assert summary.total_requests == 1
+    assert summary.successful_requests == 1
+    assert summary.failed_requests == 0
+
+    assert summary.success_rate == 1.0
+
+    assert summary.requests_per_second == 1.0
+
+    assert summary.output_tokens_per_second is None
+
+    assert summary.ttft.count == 1
+
+    assert summary.tpot.count == 0
+    assert summary.tpot.mean is None
+
+def test_summarize_requests_empty():
+
+    summary = stats.summarize_requests(
+        results=[],
+        elapsed_s=1.0,
+    )
+
+    assert summary.total_requests == 0
+    assert summary.successful_requests == 0
+    assert summary.failed_requests == 0
+
+    assert summary.success_rate is None
+
+    assert summary.requests_per_second is None
+
+    assert summary.output_tokens_per_second is None
+
+    assert summary.ttft.count == 0
+
+def test_summarize_requests_all_failed():
+
+    results = [
+        RequestResult(
+            model="demo",
+            timing=Timing(900, None, 5000),
+            error_type="timeout",
+        ),
+
+        RequestResult(
+            model="demo",
+            timing=Timing(None, None, 100),
+            error_type="http_error",
+        ),
+    ]
+
+    summary = stats.summarize_requests(
+        results=results,
+        elapsed_s=5.0,
+    )
+
+    assert summary.total_requests == 2
+    assert summary.successful_requests == 0
+    assert summary.failed_requests == 2
+
+    assert summary.success_rate == 0.0
+
+    assert summary.requests_per_second == 0.0
+
+    assert summary.output_tokens_per_second == 0.0
+
+    assert summary.ttft.count == 0
+    assert summary.tpot.count == 0
+    assert summary.client_duration.count == 0
+
+@pytest.mark.parametrize(
+    "elapsed_s",
+    [
+        0,
+        -1,
+        float("nan"),
+        float("inf"),
+    ],
+)
+def test_summarize_requests_invalid_elapsed(elapsed_s):
+
+    result = RequestResult(
+        model="demo",
+        timing=Timing(80, 20, 300),
+        output_tokens=10,
+    )
+
+    with pytest.raises(ValueError):
+
+        stats.summarize_requests(
+            results=[result],
+            elapsed_s=elapsed_s,
+        )
+
+
+def test_summarize_requests_partial_tokens():
+
+    results = [
+        RequestResult(
+            model="demo",
+            timing=Timing(80, 20, 300),
+            output_tokens=10,
+        ),
+
+        RequestResult(
+            model="demo",
+            timing=Timing(90, None, 400),
+            output_tokens=None,
+        ),
+    ]
+
+    summary = stats.summarize_requests(
+        results=results,
+        elapsed_s=1.0,
+    )
+
+    assert summary.requests_per_second == 2.0
+
+    assert summary.output_tokens_per_second is None
+
+    assert summary.ttft.count == 2
+
+    assert summary.tpot.count == 1
