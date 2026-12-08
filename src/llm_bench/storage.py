@@ -1,0 +1,163 @@
+import csv
+import json
+from dataclasses import asdict, fields
+from datetime import datetime
+from pathlib import Path
+from tempfile import mkdtemp
+from .experiment import ExperimentResult
+from .runner import BatchResult
+
+from llm_bench.monitoring.models import GPUSample
+def create_experiment_dir(
+    root: Path = Path("results"),
+) -> Path:
+    """Create a unique experiment directory."""
+
+    # Create the root directory if necessary
+    root.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    # Generate a timestamp-based prefix
+    prefix = datetime.now().strftime(
+        "experiment_%Y%m%d_%H%M%S_"
+    )
+
+    # Create a unique experiment directory
+    return Path(
+        mkdtemp(
+            prefix=prefix,
+            dir=root,
+        )
+    )
+
+
+def save_json(
+    path: Path,
+    data: dict | list,
+) -> None:
+    """Save JSON data without overwriting existing files."""
+
+    # Serialize before creating the file
+    text = json.dumps(
+        data,
+        ensure_ascii=False,
+        indent=2,
+        allow_nan=False,
+    )
+
+    # Create a new file exclusively
+    with path.open("x", encoding="utf-8") as f:
+        f.write(text + "\n")
+
+
+def save_gpu_csv(
+    path: Path,
+    samples: list[GPUSample],
+) -> None:
+    """Save GPU samples without overwriting existing files."""
+
+    # Extract dataclass field names
+    columns = [
+        field.name for field in fields(GPUSample)
+    ]
+
+    # Add calculated metrics
+    columns.append("memory_usage_pct")
+
+    # Create a new CSV file
+    with path.open(
+        "x",
+        encoding="utf-8",
+        newline="",
+    ) as f:
+
+        writer = csv.DictWriter(
+            f,
+            fieldnames=columns,
+        )
+
+        # Write CSV header
+        writer.writeheader()
+
+        # Write GPU samples
+        for sample in samples:
+
+            row = asdict(sample)
+
+            row["memory_usage_pct"] = (
+                sample.memory_usage_pct
+            )
+
+            writer.writerow(row)
+def _batch_data(batch: BatchResult) -> dict:
+    """Convert a batch result into JSON-compatible data."""
+
+    return {
+        "elapsed_s": batch.elapsed_s,
+
+        "results": [
+            {
+                **asdict(r),
+                "success": r.success,
+            }
+            for r in batch.results
+        ],
+    }
+
+def save_experiment(
+    result: ExperimentResult,
+    root: Path = Path("results"),
+) -> Path:
+    """Save a complete experiment and return its directory."""
+
+    # Build request records
+    requests = {
+
+        "warmup": (
+            _batch_data(result.warmup)
+            if result.warmup
+            else None
+        ),
+
+        "formal": _batch_data(result.formal),
+    }
+
+    # Build performance summary
+    summary = {
+        "formal_started_at": result.formal_started_at,
+
+        "formal_ended_at": result.formal_ended_at,
+
+        **asdict(result.summary),
+    }
+
+    # Create experiment directory
+    folder = create_experiment_dir(root)
+
+    # Save experiment configuration
+    save_json(
+        folder / "config.json",
+        asdict(result.config),
+    )
+
+    # Save individual request records
+    save_json(
+        folder / "requests.json",
+        requests,
+    )
+
+    # Save GPU monitoring samples
+    save_gpu_csv(
+        folder / "gpu.csv",
+        result.gpu_samples,
+    )
+
+    # Save performance summary
+    save_json(
+        folder / "summary.json",
+        summary,
+    )
+
+    return folder
