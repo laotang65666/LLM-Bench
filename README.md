@@ -1,17 +1,46 @@
 # LLM-Bench
 
-LLM-Bench 用于测量大模型推理服务的性能。当前版本（M1）可以向已部署的 Ollama 服务发送一次流式请求，在终端输出一份 JSON 指标报告。模型由使用者部署和启动。批量压测、GPU 监控和自动生成图表尚未接入本工程。
+LLM-Bench 用于测试已部署的 Ollama 推理服务。它并发发送流式请求，记录首段文本延迟、生成速度和成功率，并在实验期间采集本机 NVIDIA GPU 的资源数据。使用者负责部署模型和启动服务。
 
-## 回到已有工作区
+**版本 0.1.0** · Python 3.12 及以上 · 以下命令在仓库根目录的 Windows PowerShell 中运行。
 
-关机或关闭终端后，项目文件和虚拟环境仍在磁盘上。用 PowerShell 进入仓库根目录，按实际位置修改第一行。
+## 先选一个入口
+
+| 目标 | 命令 | 运行条件 |
+| --- | --- | --- |
+| 离线验证并发和计时 | `python ./examples/batch_demo.py` | 仅需项目环境 |
+| 检查一次流式请求 | `python ./examples/one_request.py` | Ollama 和模型 |
+| 比较并发度 2 和 1 | `python ./examples/local_benchmark.py` | Ollama 和模型 |
+| 模拟任务并在结束后打印 GPU 样本 | `python ./examples/monitor_demo.py` | 本机可运行 `nvidia-smi` |
+| 采集约 10 秒并保存 CSV | `python ./examples/record_gpu.py` | 本机可运行 `nvidia-smi` |
+| 完成预热、正式测试、监控和保存 | `python ./examples/run_experiment.py` | Ollama、模型和本机 `nvidia-smi` |
+
+首次使用建议先跑离线示例。它用模拟响应分别执行两组请求，每组应显示 `Success: 6/6`。模拟耗时只用于验证程序流程。
+
+## 准备环境
+
+### 首次安装
+
+```powershell
+py -3.12 -m venv .venv
+./.venv/Scripts/Activate.ps1
+python -m pip install -e ".[test]"
+python -m pytest -q
+python ./examples/batch_demo.py
+```
+
+可编辑安装会直接使用 `src/llm_bench` 下的代码。`[test]` 会同时安装 pytest。自动化测试无需启动 Ollama，也无需 GPU。
+
+### 关机后回到工作区
+
+已有可用的 `.venv` 时直接复用。按实际位置修改项目路径，在 PowerShell 中运行以下命令。
 
 ```powershell
 Set-Location E:/LLM-Lab/LLM-Bench -ErrorAction Stop
 code .
 ```
 
-在 VS Code 里选择“终端 → 新建终端”，确认打开的是 PowerShell，在该终端运行以下命令。若当前解释器已指向本项目的虚拟环境，可跳过激活。
+在 VS Code 中选择“终端 → 新建终端”，在新的 PowerShell 里运行以下命令。
 
 ```powershell
 ./.venv/Scripts/Activate.ps1
@@ -19,50 +48,97 @@ python -c "import sys; print(sys.executable)"
 python -m pytest -q
 ```
 
-解释器路径应以 `LLM-Bench/.venv/Scripts/python.exe` 结尾。若不方便激活，直接运行 `./.venv/Scripts/python.exe -m pytest -q`。离线测试无需启动 Ollama，也无需 GPU。
+解释器应位于当前项目的 `.venv/Scripts/` 下。也可以跳过激活，直接用 `./.venv/Scripts/python.exe -m pytest -q` 运行测试。
 
-## 首次安装
+## 跑一次完整实验
 
-在仓库根目录使用 Python 3.12 或更高版本。下面的 Windows 示例用 3.12 建立环境，已有可用的 `.venv` 时无需重新创建。
-
-```powershell
-py -3.12 -m venv .venv
-./.venv/Scripts/Activate.ps1
-python -m pip install -e ".[test]"
-python -m pytest -q
-```
-
-可编辑安装让测试和示例直接使用 `src/llm_bench` 下的代码。`[test]` 会同时安装 pytest。
-
-## 发送一次真实请求
-
-先确保本机 Ollama 服务在 `http://127.0.0.1:11434` 上运行。用 `ollama list` 确认服务能找到 `qwen2.5:7b-instruct-q4_K_M`。若使用其他模型或地址，请先修改 `examples/one_request.py` 中的 `model` 或 `base_url`。
+1. 确认 Ollama 服务已在 `http://127.0.0.1:11434` 运行。如果尚未启动，可在单独的终端运行 `ollama serve` 并保持该终端打开。
+2. 用 `ollama list` 确认已部署的模型名称，用 `nvidia-smi` 确认本机能读取 GPU 数据。
+3. 打开 [完整实验示例](examples/run_experiment.py)，核对 `ExperimentConfig` 和 HTTP 客户端的 `base_url`。使用其他模型时，将 `model` 改成列表里的完整名称。
+4. 在项目终端执行以下命令，记录终端末尾打印的结果目录。
 
 ```powershell
-ollama list
-python ./examples/one_request.py
+python ./examples/run_experiment.py
 $LASTEXITCODE
 ```
 
-示例向 `/api/generate` 发送流式 POST 请求，提示词为“请用300字左右介绍计算机操作系统的主要功能。”，温度为 0，最多输出 256 个 token，整次请求限时 180 秒。示例打印指标，不自动保存回答或结果文件。成功退出码为 0，已处理的请求失败返回 1，具体原因见 `error_type`。
+| 示例参数 | 当前值 | 含义 |
+| --- | --- | --- |
+| `model` | `qwen2.5:7b-instruct-q4_K_M` | Ollama 模型名称 |
+| `prompt` | 请用300字左右介绍计算机操作系统的主要功能。 | 预热与正式请求共用同一提示词 |
+| `warmup_requests` | 1 | 串行预热次数，设为 0 可跳过 |
+| `num_requests` | 6 | 正式请求总数 |
+| `concurrency` | 1 | 客户端同时执行的正式请求数上限 |
+| `max_tokens` | 256 | 每次请求的输出上限 |
+| `temperature` | 0 | 采样温度 |
+| `timeout_s` | 180 | 单次推理请求的超时秒数 |
+| `gpu_interval_s` | 1.0 | GPU 采样的目标间隔，单位为秒 |
 
-## 如何读结果
+完整示例先启动 GPU 监控，再执行预热和正式测试。预热失败会中止实验，本次不会生成完整报告。正式请求出现可记录的失败时，示例先保存结果，再以退出码 1 结束。全部成功且保存完成时退出码为 0。
 
-| JSON 字段 | 含义 |
+## 查看实验结果
+
+完整示例每次保存时都会在 `results/` 下新建独立目录。目录名中的时间对应创建目录的时刻。分析正式阶段时请使用 `summary.json` 中的起止时间。
+
+| 文件 | 内容 |
 | --- | --- |
-| `success`、`error_type`、`done_reason` | 请求是否成功、失败类别、服务端结束原因。`length` 表示达到生成长度限制，仍可算作成功请求，回答可能未说完。 |
-| `timing.ttft_ms` | 从发起请求到收到第一段非空文本的时间，近似首 token 延迟。 |
-| `timing.tpot_ms` | 首末非空文本的时间差除以 `output_tokens - 1`，单位为毫秒/token。至少需要两段文本和大于 1 的实际输出数。 |
-| `timing.client_duration_ms` | 客户端从发起请求到读到完成标记或判定失败的时间，包含等待。 |
-| `text_chunks`、`last_text_ms` | 非空文本块数和最后一段文本的到达时间。一个块可以包含多个 token。 |
-| `prompt_tokens`、`cached_tokens`、`output_tokens` | 服务端报告的输入、缓存命中和实际输出 token 数。 |
-| `server_duration_ms`、`load_duration_ms`、`prefill_duration_ms`、`decode_duration_ms` | 服务端报告的总耗时、模型加载、提示词处理和输出生成耗时，均已从纳秒换算成毫秒。 |
+| `config.json` | 实验配置，包含提示词原文。分享结果前请检查是否含有敏感信息。 |
+| `requests.json` | `warmup` 和 `formal` 分别保存批次耗时和逐请求指标。跳过预热时 `warmup` 为 `null`。不保存模型回答正文。 |
+| `summary.json` | 正式阶段的起止时间、成功率、吞吐量及各项延迟分布。 |
+| `gpu.csv` | 预热和正式阶段的本机 GPU 样本。每行对应一次采样中的一张卡，包含时间、卡号、显存、利用率、温度、功耗和频率。 |
 
-`null` 表示缺失或无法计算，0 是有效观测值。比较不同请求时同时检查加载时间和缓存命中数。模型是否已驻留、提示词是否复用都会影响首段文本延迟。
+下面的命令读取最近写入的完整实验摘要，跳过只有 GPU 记录的目录。比较指定实验时，可直接将 `$dir` 设为该次输出的目录路径。
 
-## 常见失败
+```powershell
+$summary = Get-ChildItem -Path ./results/experiment_*/summary.json -File |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
+if (-not $summary) { throw "No experiment summary found." }
+$dir = $summary.DirectoryName
+$dir
+$s = Get-Content -Raw -Encoding UTF8 "$dir/summary.json" | ConvertFrom-Json
+$s | Format-List total_requests, successful_requests, success_rate, elapsed_s, requests_per_second, output_tokens_per_second
+$s.ttft | Format-List count, mean, median, p95, p99
+$r = Get-Content -Raw -Encoding UTF8 "$dir/requests.json" | ConvertFrom-Json
+$r.formal.results | Format-Table success, error_type, done_reason, cached_tokens, output_tokens
+Import-Csv "$dir/gpu.csv" | Select-Object -First 5 |
+    Format-Table timestamp, gpu_index, memory_used_mib, utilization_pct, temperature_c, power_w
+```
 
-- `network_error` 或 `http_error` 时，检查服务地址、端口、模型名称和服务端日志。
-- `timeout` 表示请求超时，检查加载耗时和超时设置。
-- `stream_error` 表示流中有错误消息。`invalid_response` 表示返回行无法解析为预期的 JSON 对象。
-- `incomplete_stream` 表示读到流末尾仍未收到完成标记。`empty_response` 表示收到完成标记但没有非空文本。
+### 如何解读指标
+
+| 字段 | 计算口径 |
+| --- | --- |
+| `success_rate` | 正式成功数除以正式请求总数。1.0 表示 100%。 |
+| `elapsed_s` | 从第一个正式请求开始执行到最后一个结束的实际时长，包含失败请求占用的时间。 |
+| `requests_per_second` | 正式成功数除以 `elapsed_s`，单位为请求/秒。 |
+| `output_tokens_per_second` | 成功请求的输出 token 总数除以 `elapsed_s`。任一成功请求缺少输出计数时返回 `null`。 |
+| `timing.ttft_ms` | 发起请求到收到第一段非空文本的毫秒数，近似首 token 延迟。 |
+| `timing.tpot_ms` | 首末非空文本到达时间差除以 `output_tokens - 1`。至少需要两段文本和两个输出 token，单位为毫秒/token。 |
+| `timing.client_duration_ms` | 从客户端发起请求到读到完成标记或判定失败，不含在客户端等待并发名额的时间。 |
+| `server_duration_ms`、`load_duration_ms`、`prefill_duration_ms`、`decode_duration_ms` | 服务端报告的总耗时、加载耗时、输入处理耗时和输出生成耗时，均已换算为毫秒。 |
+
+举例来说，6 次正式请求都成功，每次输出 256 个 token，总用时 33.106 秒，则输出吞吐量约为 `1536 / 33.106 = 46.40 tokens/s`。并发测试仍然使用整批经过的时间作为分母。
+
+- **延迟分布**只统计正式成功请求中可用的观测值。每项指标单独记录 `count`，保留 0，忽略 `null`。标准差为样本标准差，少于两个有效值时为 `null`。
+- **P95 和 P99** 使用最近秩法。只有 6 个有效值时，两者都会取到最大值。默认配置适合检查流程，评估尾延迟需要扩大样本量并重复测量。
+- **缓存和预热**会影响首段文本延迟。比较两次实验时同时查看 `load_duration_ms`、`prompt_tokens` 和 `cached_tokens`。一个文本块可能包含多个 token，`text_chunks` 不能代替 `output_tokens`。
+- **GPU 数据**包含本机其他进程的负载。分析正式阶段时，先统一时区，再按 `formal_started_at` 和 `formal_ended_at` 筛选样本，多卡按 `gpu_index` 分组。修改服务地址后，采样仍发生在运行脚本的机器上。
+
+## 排查问题
+
+| 现象 | 检查方法 |
+| --- | --- |
+| `ModuleNotFoundError` | 核对解释器路径，在仓库根目录执行 `python -m pip install -e ".[test]"`。 |
+| `network_error` 或 `http_error` | 用 `ollama list` 检查服务和模型，核对示例的地址、端口及服务端日志。 |
+| `timeout` | 查看冷启动耗时、并发度和单次请求的 `timeout_s`。 |
+| `stream_error` 或 `invalid_response` | 服务端在流中返回错误，或返回行无法解析为预期的 JSON 对象。检查服务端日志和接口路径 `/api/generate`。 |
+| `incomplete_stream` 或 `empty_response` | 前者缺少完成标记，后者在结束前没有返回非空文本。 |
+| `done_reason` 为 `length` | 达到生成长度上限。已有文本且正常收到结束标记时仍可计为成功，回答可能被截断。 |
+| 无法运行 `nvidia-smi` | 先用单请求或 `local_benchmark.py` 测试推理服务。这两个入口不启动 GPU 采样。 |
+
+## 代码结构与后续方向
+
+[experiment.py](src/llm_bench/experiment.py) 管理预热、正式测试和监控生命周期。[runner.py](src/llm_bench/runner.py) 用信号量限制并发，[client.py](src/llm_bench/client.py) 读取流式响应，[metrics.py](src/llm_bench/metrics.py) 计算单请求延迟。[stats.py](src/llm_bench/stats.py) 汇总批次结果，[monitoring/](src/llm_bench/monitoring/) 采集 GPU 数据，[storage.py](src/llm_bench/storage.py) 保存实验文件。
+
+后续计划支持多组参数自动测试、重复实验对比和 GPU 趋势图，再逐步加入 Web 界面与远程服务器资源采集。当前版本通过 Python 示例配置和运行实验。
