@@ -216,4 +216,4 @@ def test_run_batch_partial_failure():
     assert errors == {
         "B": "timeout",
         "D": "http_error",
-    }    
+    }

@@ -40,7 +40,7 @@ class RequestResult:
         return self.error_type is None
 
 def _ms(ns: int | None) -> float | None:
-    return None if ns is None else ns / 1_000_000 
+    return None if ns is None else ns / 1_000_000
 
 async def run_inference(
     client: httpx.AsyncClient,
@@ -156,4 +156,4 @@ async def run_inference(
         return failed("network_error")
 
     except json.JSONDecodeError:
-        return failed("invalid_response")   
+        return failed("invalid_response")

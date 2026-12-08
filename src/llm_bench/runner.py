@@ -100,4 +100,4 @@ async def run_batch(
             result for _, _, result in records
         ],
         elapsed_s=last_end - first_start,
-    )    
+    )

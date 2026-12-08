@@ -29,7 +29,7 @@ def handler(request):
     return httpx.Response(
         200,
         stream=MockStream(),
-    )        
+    )
 
 async def main():
 

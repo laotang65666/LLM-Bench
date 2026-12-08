@@ -56,7 +56,7 @@ class DemoStream(httpx.AsyncByteStream):
 
         for row in rows:
             yield (json.dumps(row) + "\n").encode("utf-8")
-    
+
 async def run_mock(handler, *, timeout_s=180):
 
     async with httpx.AsyncClient(
@@ -130,7 +130,7 @@ class TimedStream(httpx.AsyncByteStream):
 
             self.now_ms = ms
 
-            yield (json.dumps(row) + "\n").encode("utf-8")  
+            yield (json.dumps(row) + "\n").encode("utf-8")
 
 
 def run_timed(monkeypatch, rows):
@@ -149,7 +149,7 @@ def run_timed(monkeypatch, rows):
             stream=stream,
         )
 
-    return asyncio.run(run_mock(handler))              
+    return asyncio.run(run_mock(handler))
 
 def test_stream_timing(monkeypatch):
 
@@ -228,7 +228,7 @@ def test_bad_response(body, expected):
     assert not result.success
     assert result.error_type == expected
     assert result.text_chunks == 0
-    assert result.timing.ttft_ms is None    
+    assert result.timing.ttft_ms is None
 
 
 def test_total_timeout():
@@ -248,7 +248,7 @@ def test_total_timeout():
 
     assert not result.success
     assert result.error_type == "timeout"
-    assert result.timing.ttft_ms is None    
+    assert result.timing.ttft_ms is None
 
 
 @pytest.mark.parametrize("cached", [None, 0, 41])
@@ -272,7 +272,7 @@ def test_cached_tokens(monkeypatch, cached):
 
     assert result.cached_tokens == cached
 
-    assert result.timing.tpot_ms is None    
+    assert result.timing.tpot_ms is None
 
 def test_import_is_quiet(tmp_path):
     import subprocess
@@ -295,4 +295,4 @@ with patch("socket.socket.connect") as connect:
 
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == proc.stderr == ""
-    assert not list(tmp_path.iterdir())    
+    assert not list(tmp_path.iterdir())

@@ -57,4 +57,4 @@ def test_collect_gpu_samples():
     )
 
     assert len(samples) == 1
-    assert samples[0].power_w == 19.23        
+    assert samples[0].power_w == 19.23
