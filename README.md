@@ -17,6 +17,12 @@ LLM-Bench 用于测试已部署的 Ollama 推理服务。它并发发送流式�
 
 首次使用建议先跑离线示例。它用模拟响应分别执行两组请求，每组应显示 `Success: 6/6`。模拟耗时只用于验证程序流程。
 
+本地并发对比默认先跑并发 2，再跑并发 1，每个并发度预热 1 次并正式测量 6 次。下面的命令改为先跑并发 1，每个并发度正式测量 12 次。
+
+```powershell
+./.venv/Scripts/python.exe ./examples/local_benchmark.py --order 1,2 --requests 12
+```
+
 ## 准备环境
 
 ### 首次安装

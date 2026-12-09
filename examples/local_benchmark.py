@@ -3,6 +3,7 @@ import json
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+import argparse
 
 import httpx
 
@@ -19,7 +20,24 @@ OPTIONS = dict(
     timeout_s=180,
 )
 
-async def main():
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Compare Ollama concurrency levels 1 and 2."
+    )
+    parser.add_argument("--order", choices=("2,1", "1,2"), default="2,1")
+    parser.add_argument(
+        "--requests",
+        type=int,
+        default=6,
+        help="Measured requests per concurrency level.",
+    )
+    args = parser.parse_args()
+    if args.requests < 1:
+        parser.error("--requests must be at least 1")
+    return args
+
+
+async def main(order: tuple[int, int], requests: int):
 
     # Create an independent experiment directory
     folder = Path("results") / datetime.now().strftime(
@@ -36,12 +54,12 @@ async def main():
     ) as client:
 
         # Two concurrency levels
-        for c in [2, 1]:
+        for c in order:
 
             # Warmup and formal measurement
             for phase in ["warmup", "formal"]:
 
-                n = 1 if phase == "warmup" else 6
+                n = 1 if phase == "warmup" else requests
 
                 limit = 1 if phase == "warmup" else c
 
@@ -121,6 +139,7 @@ async def main():
                         )
                     )
 
-
 if __name__ == "__main__":
-    asyncio.run(main())
+    args = parse_args()
+    order = (2, 1) if args.order == "2,1" else (1, 2)
+    asyncio.run(main(order, args.requests))
