@@ -2,7 +2,7 @@
 
 LLM-Bench 用于测试已部署的 Ollama 推理服务。它并发发送流式请求，记录首段文本延迟、生成速度和成功率，并在实验期间采集本机 NVIDIA GPU 的资源数据。使用者负责部署模型和启动服务。
 
-**版本 0.1.0** · Python 3.12 及以上 · 以下命令在仓库根目录的 Windows PowerShell 中运行。
+**版本 0.2.0** · Python 3.12 及以上 · 以下命令在仓库根目录的 Windows PowerShell 中运行。
 
 ## 先选一个入口
 
@@ -22,6 +22,22 @@ LLM-Bench 用于测试已部署的 Ollama 推理服务。它并发发送流式�
 ```powershell
 ./.venv/Scripts/python.exe ./examples/local_benchmark.py --order 1,2 --requests 12
 ```
+
+加上 `--both-orders` 可以连续跑完两种顺序。下面的命令先跑并发 1 → 2，再跑并发 2 → 1。每轮各保存到一个独立的 `results/local_*` 目录。
+
+```powershell
+./.venv/Scripts/python.exe ./examples/local_benchmark.py --order 1,2 --requests 3 --both-orders
+```
+
+两轮合计发送 16 次请求，其中 4 次预热、12 次正式测量。每组正式统计只包含该组的 3 次正式请求。
+
+对比脚本可以接收一个或多个结果目录，并按命令中的顺序逐轮读取 `c1_formal.json` 和 `c2_formal.json`。运行下方示例前，将路径替换为实验终端中每条 `Results:` 后显示的目录。
+
+```powershell
+./.venv/Scripts/python.exe ./examples/compare_results.py ./results/local_FIRST_ROUND ./results/local_SECOND_ROUND
+```
+
+输出表显示两种并发度下的输出吞吐量、平均 TTFT 和平均请求耗时。变化率以同轮并发 1 的数值为基准，缺失值和无法计算的变化率显示为 `N/A`。
 
 ## 准备环境
 

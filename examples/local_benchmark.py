@@ -31,6 +31,11 @@ def parse_args():
         default=6,
         help="Measured requests per concurrency level.",
     )
+    parser.add_argument(
+        "--both-orders",
+        action="store_true",
+        help="Run the selected order, then run its reverse.",
+    )
     args = parser.parse_args()
     if args.requests < 1:
         parser.error("--requests must be at least 1")
@@ -139,7 +144,14 @@ async def main(order: tuple[int, int], requests: int):
                         )
                     )
 
+async def run_comparisons(order: tuple[int, int], requests: int, both_orders: bool):
+    await main(order, requests)
+    if both_orders:
+        reverse_order = (order[1], order[0])
+        await main(reverse_order, requests)
+
+
 if __name__ == "__main__":
     args = parse_args()
     order = (2, 1) if args.order == "2,1" else (1, 2)
-    asyncio.run(main(order, args.requests))
+    asyncio.run(run_comparisons(order, args.requests, args.both_orders))
