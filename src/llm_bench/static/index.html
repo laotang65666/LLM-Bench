@@ -146,6 +146,10 @@
         <label class="field"><span>模型</span><input id="model" value="qwen2.5:7b-instruct-q4_K_M"></label>
         <label class="field"><span>提示词</span><textarea id="prompt" rows="2" style="width:100%;padding:.45rem .6rem;border:1px solid var(--ef-rule);background:var(--ef-panel);color:var(--ef-ink);font-family:var(--ef-font-text)">请用300字左右介绍计算机操作系统的主要功能。</textarea></label>
         <div class="pair2">
+          <label class="field"><span>输出上限</span><input id="max_tokens" type="number" min="1" value="256"></label>
+          <label class="field"><span>温度</span><input id="temperature" type="number" min="0" step="0.1" value="0"></label>
+        </div>
+        <div class="pair2">
           <label class="field"><span>部署标签</span><input id="deployment" value="host"></label>
           <label class="field"><span>服务端并行度</span><input id="server_parallel" type="number" min="1" placeholder="1 或 2"></label>
         </div>
@@ -214,6 +218,7 @@ const $ = (id) => document.getElementById(id);
 let selected = null;
 let charts = {};
 let summaryFor = null;
+const picked = new Set();
 
 wireTheme();
 wireReadouts(document);
@@ -258,6 +263,8 @@ function buildConfig() {
     provider: $("provider").value,
     deployment: $("deployment").value.trim() || "local",
   };
+  common.max_tokens = parseInt($("max_tokens").value, 10);
+  common.temperature = parseFloat($("temperature").value);
   const parallel = $("server_parallel").value.trim();
   if (parallel) common.server_parallel = parseInt(parallel, 10);
 
@@ -350,17 +357,18 @@ async function refreshRuns() {
     const when = (run.created_at || "").slice(5, 16).replace("T", " ");
     li.innerHTML = `
       <div>
-        <div>${run.name} ${stateTag(run.status)}</div>
+        <div>${esc(run.name)} ${stateTag(run.status)}</div>
         <div class="meta"><span>${run.kind}</span><span>${run.rounds_done} / ${run.rounds_total}</span><span>${when}</span></div>
       </div>
       <div class="acts">
-        <label class="ef-field"><input type="checkbox" data-pick="${run.id}"> 对比</label>
+        <label class="ef-field"><input type="checkbox" data-pick="${run.id}"${picked.has(run.id) ? " checked" : ""}> 对比</label>
         <span class="ef-field">${run.id.slice(0, 8)}</span>
       </div>`;
     const box = li.querySelector("input[data-pick]");
     box.addEventListener("click", (event) => event.stopPropagation());
     box.addEventListener("change", () => {
-      $("compare-btn").disabled = pickedIds().length < 2;
+      if (box.checked) picked.add(run.id); else picked.delete(run.id);
+      pickedCount();
     });
     li.addEventListener("click", async () => {
       selected = run.id;
@@ -371,10 +379,26 @@ async function refreshRuns() {
     list.appendChild(li);
   }
 
+  pickedCount();
+
   if (!selected && runs.length) {
     selected = runs[0].id;
     refreshDetail().catch(() => {});
   }
+
+  // A deep link is applied once, after the first list render
+  if (linkedIds && !linkedApplied) {
+    linkedApplied = true;
+    linkedIds.forEach((id) => picked.add(id));
+    if (pickedCount() >= 2) runCompare().catch(() => {});
+  }
+}
+
+function esc(value) {
+  return String(value === null || value === undefined ? "" : value)
+    .replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[ch]));
 }
 
 function token(name) {
@@ -516,13 +540,13 @@ async function refreshDetail() {
   $("detail-progress").textContent = `${run.rounds_done} / ${run.rounds_total}`;
   $("stop").disabled = !(run.status === "queued" || run.status === "running");
 
-  const folder = run.folder ? run.folder.split("\\").pop() : "—";
+  const folder = run.folder ? run.folder.split(/[\\/]/).pop() : "—";
   $("detail-meta").innerHTML = `
     <span class="ef-field warn">${stateTag(run.status)}</span>
-    <span class="ef-field">id ${run.id}</span>
-    <span class="ef-field">${folder}</span>
-    <span class="ef-field">${run.base_url || ""}</span>
-    ${run.error ? `<span class="ef-field warn">${run.error}</span>` : ""}`;
+    <span class="ef-field">id ${esc(run.id)}</span>
+    <span class="ef-field">${esc(folder)}</span>
+    <span class="ef-field">${esc(run.base_url)}</span>
+    ${run.error ? `<span class="ef-field warn">${esc(run.error)}</span>` : ""}`;
 
   if (run.status !== "completed" && run.status !== "cancelled") return;
   if (summaryFor === run.id) return;
@@ -530,7 +554,10 @@ async function refreshDetail() {
   try {
     const summary = await api(`/runs/${run.id}/summary`);
     if (run.kind === "sweep") {
+      $("chart-throughput").parentElement.hidden = false;
+      $("chart-latency").parentElement.hidden = false;
       renderCharts(summary);
+      Object.values(charts).forEach((chart) => chart && chart.resize());
       $("groups").innerHTML = groupTable(summary.groups || []);
       const first = (summary.groups || [])[0];
       if (first) {
@@ -549,7 +576,10 @@ async function refreshDetail() {
       setFig("fig-tps", "—");
       setFig("fig-ttft", fmt(summary.first_token_ms, 0));
       setFig("fig-gp", "—");
-      $("fig-gp-note").textContent = summary.cold ? "冷启动" : "模型已驻留";
+      $("fig-gp-note").textContent =
+        summary.cold === null || summary.cold === undefined
+          ? "驻留状态未知"
+          : (summary.cold ? "冷启动" : "模型已驻留");
     }
     summaryFor = run.id;
   } catch (error) {
@@ -558,8 +588,12 @@ async function refreshDetail() {
 }
 
 function pickedIds() {
-  return [...document.querySelectorAll("input[data-pick]:checked")]
-    .map((box) => box.dataset.pick);
+  return [...picked];
+}
+
+function pickedCount() {
+  $("compare-btn").disabled = picked.size < 2;
+  return picked.size;
 }
 
 function cellText(cell) {
@@ -581,15 +615,15 @@ async function runCompare() {
   $("compare-note").textContent = "读取中";
   try {
     const data = await api(`/compare?ids=${ids.join(",")}`);
-    const head = data.runs.map((run) => `<th>${run.name}<br>` +
-      `<span class="ef-field">${run.deployment} · ` +
-      `${run.server_parallel ? "并行 " + run.server_parallel : "并行未知"}</span></th>`).join("");
+    const head = data.runs.map((run) => `<th>${esc(run.name)}<br>` +
+      `<span class="ef-field">${esc(run.deployment)} · ` +
+      `${run.server_parallel ? "并行 " + esc(run.server_parallel) : "并行未知"}</span></th>`).join("");
     const rows = data.rows.map((row) => {
       const cells = row.cells.map((cell) => `<td class="num">${cellText(cell)}</td>`).join("");
       return `<tr><td class="num">${row.concurrency}</td>${cells}</tr>`;
     }).join("");
     const notes = (data.notes_zh || data.differences).length
-      ? `<ul class="ef-ledger" style="margin-top:1rem">${(data.notes_zh || data.differences).map((note) => `<li><span class="ef-field warn">${note}</span></li>`).join("")}</ul>`
+      ? `<ul class="ef-ledger" style="margin-top:1rem">${(data.notes_zh || data.differences).map((note) => `<li><span class="ef-field warn">${esc(note)}</span></li>`).join("")}</ul>`
       : '<p class="ef-field" style="margin-top:1rem">可控字段一致。</p>';
     $("compare-body").innerHTML = `<table class="ef-table" style="margin-top:.75rem">` +
       `<thead><tr><th class="num">并发</th>${head}</tr></thead>` +
@@ -626,17 +660,11 @@ new MutationObserver(() => {
 
 syncKind();
 
-const linked = new URLSearchParams(location.search).get("compare");
-if (linked) {
-  const wanted = new Set(linked.split(",").map((id) => id.trim()));
-  setTimeout(() => {
-    document.querySelectorAll("input[data-pick]").forEach((box) => {
-      if (wanted.has(box.dataset.pick)) box.checked = true;
-    });
-    $("compare-btn").disabled = pickedIds().length < 2;
-    runCompare().catch(() => {});
-  }, 600);
-}
+const linkedParam = new URLSearchParams(location.search).get("compare");
+const linkedIds = linkedParam
+  ? linkedParam.split(",").map((id) => id.trim()).filter(Boolean)
+  : null;
+let linkedApplied = false;
 
 refreshRuns().catch(() => {});
 setInterval(() => {

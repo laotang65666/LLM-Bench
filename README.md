@@ -129,6 +129,30 @@ $LASTEXITCODE
 
 两条协议记录同一套客户端指标，差别在服务端字段：Ollama 会返回加载、输入处理和输出生成耗时，OpenAI 兼容接口通常不提供，对应字段留 `null`。token 计数取自服务端 `usage`，缓存命中取 `prompt_tokens_details.cached_tokens`，缺失留空、真实的 0 保留为 0。
 
+## 用 YAML 写一次实验
+
+CLI 参数够用，但一次完整实验会到十来个，写成文件更好核对。`--config` 接受设计稿里那种嵌套写法，也接受扁平写法。
+
+```powershell
+python -m pip install -e ".[test,api,yaml]"
+./.venv/Scripts/python.exe -m llm_bench preview --config ./examples/sweep.yaml
+./.venv/Scripts/python.exe -m llm_bench run --config ./examples/sweep.yaml
+```
+
+[examples/sweep.yaml](examples/sweep.yaml) 就是设计稿里的那组参数。可用的块：
+
+| 块 | 字段 |
+| --- | --- |
+| 顶层 | `name` `deployment` `server_parallel` `model` `prompt` `concurrency` `repeats` `requests_per_round` `warmup_per_round` `max_tokens` `temperature` `timeout_s` `gpu_interval_s` `rotate` |
+| `service` | `provider` `model` `base_url` `deployment` `server_parallel` |
+| `workload` | `prompt` 或 `prompts`（取第一条）、`max_tokens` 或 `max_output_tokens`、`temperature` |
+| `run` | `concurrency` `repeats` `requests_per_round` `warmup_per_round` `timeout_s` `rotate` |
+| `monitor` | `interval_ms` 或 `gpu_interval_s` |
+| `slo` | `ttft_ms` `tpot_ms` `success_rate` |
+| `startup` | 启动测量专用：`unload_first` `ready_timeout_s` `poll_interval_s` |
+
+顶层字段优先于同名嵌套字段；出现未知键会直接报错并列出名字，不会静默忽略。
+
 ## 跑并发矩阵
 
 单轮实验用上面的示例；要按并发度扫描并重复多轮，用模块入口。
@@ -291,6 +315,21 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8123/runs -Body $body -ContentTy
 - 对照：勾选两条以上记录（或直接打开 `/?compare=id1,id2`），下方出现并排表与不可比说明。
 
 页面是单个静态文件，ECharts 已随包附带（`src/llm_bench/static/echarts.min.js`），**不依赖 CDN，离线也能用**。它只调用上面那几个接口，改样式直接改 `index.html`，刷新即见，没有构建步骤。
+
+#### 为什么不用 Vue 3 + Vite
+
+设计稿第 4 节写的是 Vue 3 + Vite + TypeScript，并同时注明"库的选择可随实现调整"。这里选择单页静态实现，理由是有约束的：
+
+| 约束 | 静态单页 | Vue + Vite |
+| --- | --- | --- |
+| 答辩现场一条命令演示 | `serve` 起服务即可，无构建 | 需提前构建并确认产物与接口配套 |
+| Linux 服务器可能无外网 | 资源全部随包 | 需离线准备好 `dist/`，现场改界面无法重编译 |
+| 单人维护、时间在实验上 | 648 行一处可读 | 多一层 Node/TS/构建链 |
+| 一年后交接 | 懂 DOM 就能改 | 需懂框架与工具链 |
+
+**改用 Vue 的触发条件**（写在这里，免得以后又纠结）：出现多路由页面；前端脚本超过约 1500 行或出现多图联动筛选；转为多人协作并有人维护构建流水线。三者都不满足时，继续往 `static/` 里按职责拆原生 ES module 文件。
+
+这个判断经过两个外部模型独立评审（`gpt-6.2-sol` 与 Antigravity/Gemini），两边结论一致选单页，并且各自指出了页面里的真实缺陷，已逐条修掉。
 
 #### 界面风格
 

@@ -484,6 +484,32 @@ def test_report_is_self_contained(app, tmp_path):
     assert "测量条件" in body
 
 
+def test_static_assets_are_served(app):
+    """The page is useless if a packaged asset stops being served."""
+
+    async def run():
+
+        css = await call(app, "GET", "/static/ef/endfield.css")
+
+        script = await call(app, "GET", "/static/ef/fx.js")
+
+        font = await call(app, "GET", "/static/ef/fonts/Saira.ttf")
+
+        return css, script, font
+
+    css, script, font = asyncio.run(run())
+
+    assert css.status_code == 200
+
+    assert script.status_code == 200
+
+    assert font.status_code == 200
+
+    assert len(css.content) > 1000
+
+    assert len(font.content) > 100_000
+
+
 def test_compare_endpoint(app):
 
     async def run():
