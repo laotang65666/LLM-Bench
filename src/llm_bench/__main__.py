@@ -10,7 +10,8 @@ from .matrix import (
     plan_text,
     run_matrix,
 )
-from .storage import save_matrix
+from .startup import StartupConfig, measure_startup
+from .storage import save_matrix, save_startup
 
 # Default service address for each protocol
 DEFAULT_URLS = {
@@ -53,8 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "action",
-        choices=("preview", "run", "compare"),
-        help="preview the planned rounds, execute them, or compare saved sweeps",
+        choices=("preview", "run", "compare", "startup"),
+        help="preview the planned rounds, execute them, compare saved "
+        "sweeps, or measure how long the service takes to start",
     )
 
     parser.add_argument(
@@ -124,7 +126,30 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--results",
         default="results",
-        help="Directory that receives the sweep folder.",
+        help="Directory that receives the result folder.",
+    )
+
+    parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=0.25,
+        dest="poll_interval",
+        help="Seconds between readiness probes.",
+    )
+
+    parser.add_argument(
+        "--ready-timeout",
+        type=float,
+        default=300.0,
+        dest="ready_timeout",
+        help="Seconds to wait for the service to answer.",
+    )
+
+    parser.add_argument(
+        "--unload-first",
+        action="store_true",
+        dest="unload_first",
+        help="Release the model first so the next request pays a cold load.",
     )
 
     return parser
@@ -225,6 +250,10 @@ def main(argv=None) -> int:
 
         return compare_sweeps(args)
 
+    if args.action == "startup":
+
+        return run_startup(args)
+
     try:
 
         config = build_config(args)
@@ -265,6 +294,97 @@ def compare_sweeps(args) -> int:
         raise SystemExit(f"invalid sweep: {error}") from None
 
     print(format_comparison(records))
+
+    return 0
+
+
+def format_startup(result) -> str:
+    """Render one startup measurement as a fixed-width report."""
+
+    def millis(value):
+
+        return "N/A" if value is None else f"{value:.1f}"
+
+    lines = [
+        f"model: {result.config.model}",
+        f"provider: {result.config.provider}",
+        f"deployment: {result.config.deployment}",
+        f"cold start: {result.cold}",
+        "",
+        f"{'unload':>10} {millis(None if result.unload_s is None else result.unload_s * 1000):>10} ms",
+        f"{'ready':>10} {result.ready_s * 1000:>10.1f} ms",
+        f"{'first tok':>10} {millis(result.first_token_ms):>10} ms",
+        f"{'load':>10} {millis(result.load_ms):>10} ms",
+        f"{'total':>10} {result.total_s * 1000:>10.1f} ms",
+    ]
+
+    if result.notes:
+
+        lines.append("")
+
+        lines.extend(f"  - {note}" for note in result.notes)
+
+    return "\n".join(lines)
+
+
+def run_startup(args) -> int:
+    """Measure how long the service takes to answer and to load weights."""
+
+    base_url = args.base_url or DEFAULT_URLS[args.provider]
+
+    try:
+
+        config = StartupConfig(
+            model=args.model,
+            prompt=args.prompt,
+            provider=args.provider,
+            deployment=args.deployment,
+            max_tokens=args.max_tokens,
+            temperature=args.temperature,
+            poll_interval_s=args.poll_interval,
+            ready_timeout_s=args.ready_timeout,
+            timeout_s=args.timeout,
+            unload_first=args.unload_first,
+        )
+
+    except ValueError as error:
+
+        raise SystemExit(f"invalid configuration: {error}") from None
+
+    async def measure():
+
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            trust_env=False,
+        ) as client:
+
+            return await measure_startup(client, config)
+
+    print(f"service: {base_url}")
+
+    print("measuring startup...")
+
+    try:
+
+        result = asyncio.run(measure())
+
+    except RuntimeError as error:
+
+        raise SystemExit(str(error)) from None
+
+    folder = save_startup(result, args.results)
+
+    print()
+
+    print(format_startup(result))
+
+    print("\n----- Saved Results -----")
+
+    print(folder.resolve())
+
+    if result.request is not None and not result.request.success:
+
+        raise SystemExit(1)
 
     return 0
 

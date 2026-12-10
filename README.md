@@ -184,6 +184,39 @@ $LASTEXITCODE
 
 `compare` 只接受 `sweep_*` 目录。单轮实验目录（`experiment_*`）没有按并发度分组，传进去会直接报错，而不是安静地输出一张空表。
 
+## 测启动
+
+稳态扫描回答"跑起来以后有多快"，启动测量回答"从启动到能接受请求要多久、首个请求等了多久"。
+
+```powershell
+# 冷启动：先要求服务卸载模型，再开始测量
+./.venv/Scripts/python.exe -m llm_bench startup --unload-first --deployment host
+
+# 热启动：模型已经驻留
+./.venv/Scripts/python.exe -m llm_bench startup --deployment host
+```
+
+容器场景把 `docker start` 放在这条命令之前紧邻执行，`ready_s` 就是从启动到可接受请求的时间。本机没有 Docker 时，用 `--unload-first` 构造"权重不在显存"的状态，得到的是同一个物理量的近似。
+
+| 输出 | 含义 |
+| --- | --- |
+| `ready_s` | 从测量开始到服务应答轻量查询的时间，只探测不触发推理 |
+| `first_token_ms` | 第一条请求的首段文本延迟，冷启动时包含模型加载 |
+| `load_ms` | 服务端报告的加载耗时。Ollama 提供，OpenAI 兼容接口通常不提供 |
+| `unload_s` | 发起卸载到权重真正释放的时间，仅在 `--unload-first` 时存在 |
+| `cold` | 测量开始时权重是否不在内存。服务不报告驻留信息时为 `null`，不能当成 `false` |
+
+产物写到 `results/startup_*/`：`config.json`、`startup.json`（含首条请求的完整记录）、`environment.json`（前后两次机器快照）。
+
+本机一次实测（RTX 4060 Laptop + qwen2.5-7b-q4_K_M，Ollama）：
+
+| 场景 | load_ms | first_token_ms | ready_s |
+| --- | ---: | ---: | ---: |
+| 冷（先卸载） | 6062.3 | 6274.1 | 8.7 |
+| 热（已驻留） | 7.6 | 43.2 | 3.7 |
+
+同一台机器、同一份权重，首字相差约 145 倍，差别只来自权重是否在显存里。**任何跨部署的对比都必须先声明这一点**，否则测到的是冷热差异而不是部署方式的差异。
+
 ## 查看实验结果
 
 完整示例每次保存时都会在 `results/` 下新建独立目录。目录名中的时间对应创建目录的时刻。分析正式阶段时请使用 `summary.json` 中的起止时间。

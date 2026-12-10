@@ -31,6 +31,7 @@ LLM-Bench 是面向已部署推理服务的性能测试工具。用户手动部�
 - 协议与部署标签：`provider` 只接受 `ollama` 与 `openai`，`deployment` 必须非空，两者都写进 `config.json` 和 `summary.json`。逐请求记录保留 `request_id`、`started_at`、`finished_at`，GPU 采样与请求对齐依赖这些字段。OpenAI 兼容接口通常不返回服务端耗时，对应字段留空，不要用客户端耗时顶替。
 - 环境与口径披露：每次扫描在开始前和结束后各拍一次机器与服务快照，写进 `environment.json`，记录驱动、GPU 型号、服务暴露的模型、是否驻留与主机负载。首轮是否含冷启动要看这份快照，不能假设。ITL 取相邻非空文本块间隔的中位数、P95、最大值，块数不等于 token 数，缺失时留空。
 - 矩阵与聚合：并发档位必须是互不重复的正整数元组，`requests_per_round` 不能小于最大档位，预热每轮串行执行且标记为 warmup。轮次顺序由 `plan_rounds` 决定并原样写进 `rounds.json`，默认按重复序号轮换起点。聚合时每轮先各自算出指标，再跨轮取中位数、最小值、最大值，不要把所有请求混在一起算分位数；成功率用 pooled 口径，失败请求留在分母。
+- 启动测量与冷热状态：`startup` 只做轻量探测，不触发推理来判断就绪；`ready_s`、`first_token_ms`、`load_ms` 三个量分别对应"服务能应答""首条请求首字""服务端自报加载"。`cold` 为 `null` 表示服务不报告驻留信息，不能当成 `false`。任何跨部署对比先声明权重是否已驻留，否则测到的是冷热差异而不是部署差异。
 - 每次完整实验生成独立目录，保留 `config.json`、`requests.json`、`summary.json`、`gpu.csv`。改动字段、单位或统计口径时，检查旧结果的读取方式，同时更新相应测试和 README。
 - 代码改动保持小而集中。先跑受影响模块的 pytest，涉及跨模块行为或准备提交时跑 `./.venv/Scripts/python.exe -m pytest -q`。汇报实际结果，遇到无法运行的检查就说明具体原因。
 

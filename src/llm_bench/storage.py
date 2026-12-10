@@ -9,6 +9,7 @@ from .runner import BatchResult
 
 from llm_bench.monitoring.models import GPUSample
 from llm_bench.matrix import MatrixResult
+from llm_bench.startup import StartupResult
 
 
 def create_experiment_dir(
@@ -251,6 +252,70 @@ def save_matrix(
     )
 
     # Save the machine and service state seen before and after the sweep
+    save_json(
+        folder / "environment.json",
+        {
+            "started": (
+                asdict(result.environment_start)
+                if result.environment_start
+                else None
+            ),
+            "ended": (
+                asdict(result.environment_end)
+                if result.environment_end
+                else None
+            ),
+        },
+    )
+
+    return folder
+
+
+def save_startup(
+    result: StartupResult,
+    root: Path = Path("results"),
+) -> Path:
+    """Save one startup measurement and return its directory."""
+
+    folder = create_experiment_dir(
+        root,
+        prefix="startup_",
+    )
+
+    # Save the measurement settings
+    save_json(
+        folder / "config.json",
+        asdict(result.config),
+    )
+
+    # Save the measurement itself, with the first request kept verbatim
+    save_json(
+        folder / "startup.json",
+        {
+            "model": result.config.model,
+            "provider": result.config.provider,
+            "deployment": result.config.deployment,
+            "started_at": result.started_at,
+            "ended_at": result.ended_at,
+            "cold": result.cold,
+            "unload_s": result.unload_s,
+            "ready_s": result.ready_s,
+            "first_token_ms": result.first_token_ms,
+            "load_ms": result.load_ms,
+            "total_s": result.total_s,
+            "notes": list(result.notes),
+            "request": (
+                {
+                    **asdict(result.request),
+                    "success": result.request.success,
+                }
+                if result.request
+                else None
+            ),
+        },
+    )
+
+    # Save the machine state around the measurement
     save_json(
         folder / "environment.json",
         {
