@@ -17,5 +17,10 @@ test = [
     "pytest",
 ]
 
+# Host CPU and memory in the environment snapshot
+monitor = [
+    "psutil",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]

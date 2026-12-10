@@ -53,6 +53,14 @@ python ./examples/batch_demo.py
 
 可编辑安装会直接使用 `src/llm_bench` 下的代码。`[test]` 会同时安装 pytest。自动化测试无需启动 Ollama，也无需 GPU。
 
+想让 `environment.json` 记录主机 CPU 与内存，再装上 `monitor` 可选依赖：
+
+```powershell
+python -m pip install -e ".[test,monitor]"
+```
+
+不装也能跑，快照里会写明 `psutil is not installed; host load is unavailable`，不会用 0 冒充缺失。
+
 ### 关机后回到工作区
 
 已有可用的 `.venv` 时直接复用。按实际位置修改项目路径，在 PowerShell 中运行以下命令。
