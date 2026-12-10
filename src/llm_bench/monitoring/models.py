@@ -9,6 +9,9 @@ class GPUSample:
     timestamp: str
     gpu_index: int
 
+    # Sweep round that produced this sample, when running a matrix
+    round_index: int | None = None
+
     # GPU memory metrics
     memory_total_mib: int | None = None
     memory_used_mib: int | None = None

@@ -8,10 +8,17 @@ from .experiment import ExperimentResult
 from .runner import BatchResult
 
 from llm_bench.monitoring.models import GPUSample
+from llm_bench.matrix import MatrixResult
+
+
 def create_experiment_dir(
     root: Path = Path("results"),
+    prefix: str = "experiment_",
 ) -> Path:
     """Create a unique experiment directory."""
+
+    # Accept a plain string from command line callers
+    root = Path(root)
 
     # Create the root directory if necessary
     root.mkdir(
@@ -20,14 +27,14 @@ def create_experiment_dir(
     )
 
     # Generate a timestamp-based prefix
-    prefix = datetime.now().strftime(
-        "experiment_%Y%m%d_%H%M%S_"
+    stamp = datetime.now().strftime(
+        "%Y%m%d_%H%M%S_"
     )
 
     # Create a unique experiment directory
     return Path(
         mkdtemp(
-            prefix=prefix,
+            prefix=prefix + stamp,
             dir=root,
         )
     )
@@ -166,6 +173,81 @@ def save_experiment(
     save_json(
         folder / "summary.json",
         summary,
+    )
+
+    return folder
+
+
+def _round_data(round_) -> dict:
+    """Convert one executed round into JSON-compatible data."""
+
+    return {
+        "index": round_.round.index,
+        "repeat": round_.round.repeat,
+        "concurrency": round_.round.concurrency,
+        "started_at": round_.started_at,
+        "ended_at": round_.ended_at,
+        "warmup": (
+            _batch_data(round_.warmup)
+            if round_.warmup
+            else None
+        ),
+        "formal": _batch_data(round_.formal),
+    }
+
+
+def save_matrix(
+    result: MatrixResult,
+    root: Path = Path("results"),
+) -> Path:
+    """Save a complete sweep and return its directory."""
+
+    # Aggregate rounds before writing, so the files agree
+    summary = result.summary
+
+    # Create a sweep directory
+    folder = create_experiment_dir(
+        root,
+        prefix="sweep_",
+    )
+
+    # Save sweep configuration
+    save_json(
+        folder / "config.json",
+        asdict(result.config),
+    )
+
+    # Save per-round records in execution order
+    save_json(
+        folder / "rounds.json",
+        {
+            "name": result.config.name,
+            "started_at": result.started_at,
+            "ended_at": result.ended_at,
+            "rounds": [
+                _round_data(round_) for round_ in result.rounds
+            ],
+        },
+    )
+
+    # Save every GPU sample, tagged with its round
+    save_gpu_csv(
+        folder / "gpu.csv",
+        [
+            sample
+            for round_ in result.rounds
+            for sample in round_.gpu_samples
+        ],
+    )
+
+    # Save the aggregate view
+    save_json(
+        folder / "summary.json",
+        {
+            "started_at": result.started_at,
+            "ended_at": result.ended_at,
+            **asdict(summary),
+        },
     )
 
     return folder

@@ -1,0 +1,375 @@
+import asyncio
+import math
+from dataclasses import dataclass, replace
+from datetime import datetime
+
+import httpx
+
+from .aggregate import MatrixSummary, summarize_matrix
+from .client import PROVIDERS
+from .monitoring.models import GPUSample
+from .monitoring.monitor import monitor_gpu
+from .runner import BatchResult, run_batch
+
+
+@dataclass(frozen=True, kw_only=True)
+class MatrixConfig:
+    """Configuration for one parameter sweep."""
+
+    # Identification
+    name: str
+    model: str
+    prompt: str
+
+    # Target service and deployment label
+    provider: str = "ollama"
+    deployment: str = "local"
+
+    # Sweep definition
+    concurrency: tuple[int, ...] = (1,)
+    repeats: int = 1
+    requests_per_round: int = 6
+    warmup_per_round: int = 1
+
+    # Generation settings
+    max_tokens: int = 256
+    temperature: float = 0.0
+
+    # Timing settings
+    timeout_s: float = 180.0
+    gpu_interval_s: float = 1.0
+
+    # Rotate the order of concurrency levels between repeats
+    rotate: bool = True
+
+    def __post_init__(self):
+        """Validate the sweep and normalize the concurrency levels."""
+
+        for name in ("name", "model", "prompt", "deployment"):
+
+            value = getattr(self, name)
+
+            if not isinstance(value, str) or not value.strip():
+
+                raise ValueError(f"{name} must not be blank")
+
+        if self.provider not in PROVIDERS:
+
+            raise ValueError(
+                f"provider must be one of {PROVIDERS}"
+            )
+
+        # A sweep needs at least one concurrency level
+        levels = tuple(self.concurrency)
+
+        if not levels:
+
+            raise ValueError("concurrency must not be empty")
+
+        for level in levels:
+
+            if type(level) is not int or level < 1:
+
+                raise ValueError(
+                    "concurrency levels must be integers >= 1"
+                )
+
+        if len(set(levels)) != len(levels):
+
+            raise ValueError("concurrency levels must be unique")
+
+        # Store as an immutable tuple so the config can be hashed and compared
+        object.__setattr__(self, "concurrency", levels)
+
+        for name, minimum in (
+            ("repeats", 1),
+            ("warmup_per_round", 0),
+            ("max_tokens", 1),
+        ):
+
+            value = getattr(self, name)
+
+            if type(value) is not int or value < minimum:
+
+                raise ValueError(
+                    f"{name} must be an integer >= {minimum}"
+                )
+
+        if type(self.requests_per_round) is not int:
+
+            raise ValueError("requests_per_round must be an integer")
+
+        # Every concurrency level must fit inside one round
+        if self.requests_per_round < max(levels):
+
+            raise ValueError(
+                "requests_per_round must be at least the highest "
+                "concurrency level"
+            )
+
+        for name in ("timeout_s", "gpu_interval_s"):
+
+            value = getattr(self, name)
+
+            if not math.isfinite(value) or value <= 0:
+
+                raise ValueError(
+                    f"{name} must be finite and positive"
+                )
+
+        if (
+            not math.isfinite(self.temperature)
+            or self.temperature < 0
+        ):
+
+            raise ValueError(
+                "temperature must be finite and non-negative"
+            )
+
+        if not isinstance(self.rotate, bool):
+
+            raise ValueError("rotate must be a boolean")
+
+
+@dataclass(frozen=True, kw_only=True)
+class Round:
+    """One planned round of the sweep."""
+
+    index: int
+    repeat: int
+    concurrency: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class RoundResult:
+    """Outcome of one executed round."""
+
+    round: Round
+    started_at: str
+    ended_at: str
+    formal: BatchResult
+    gpu_samples: list[GPUSample]
+    warmup: BatchResult | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class MatrixResult:
+    """All rounds of one sweep plus its aggregate view."""
+
+    config: MatrixConfig
+    rounds: list[RoundResult]
+    started_at: str
+    ended_at: str
+
+    @property
+    def summary(self) -> MatrixSummary:
+        """Aggregate rounds by concurrency level."""
+
+        return summarize_matrix(self)
+
+
+def plan_rounds(config: MatrixConfig) -> list[Round]:
+    """
+    Expand the sweep into an ordered list of rounds.
+
+    Rounds run repeat by repeat, and each repeat walks the concurrency
+    levels in the configured order. With rotation enabled the starting
+    level shifts by one per repeat, so slow drift in the machine does not
+    always land on the same concurrency level.
+    """
+
+    rounds: list[Round] = []
+
+    for repeat in range(config.repeats):
+
+        levels = list(config.concurrency)
+
+        if config.rotate:
+
+            shift = repeat % len(levels)
+
+            levels = levels[shift:] + levels[:shift]
+
+        for level in levels:
+
+            rounds.append(
+                Round(
+                    index=len(rounds),
+                    repeat=repeat,
+                    concurrency=level,
+                )
+            )
+
+    return rounds
+
+
+def total_requests(config: MatrixConfig) -> int:
+    """Formal plus warmup requests the sweep will send."""
+
+    per_round = (
+        config.requests_per_round
+        + config.warmup_per_round
+    )
+
+    return len(plan_rounds(config)) * per_round
+
+
+def plan_text(config: MatrixConfig) -> str:
+    """Human-readable preview of the sweep before it runs."""
+
+    rounds = plan_rounds(config)
+
+    lines = [
+        f"name: {config.name}",
+        f"provider: {config.provider}",
+        f"deployment: {config.deployment}",
+        f"model: {config.model}",
+        f"concurrency: {list(config.concurrency)}",
+        f"repeats: {config.repeats}",
+        f"rounds: {len(rounds)}",
+        f"requests per round: {config.requests_per_round}",
+        f"warmup per round: {config.warmup_per_round}",
+        f"total requests: {total_requests(config)}",
+        "order:",
+    ]
+
+    for round_ in rounds:
+
+        lines.append(
+            f"  #{round_.index} repeat {round_.repeat} "
+            f"concurrency {round_.concurrency}"
+        )
+
+    return "\n".join(lines)
+
+
+async def run_matrix(
+    client: httpx.AsyncClient,
+    config: MatrixConfig,
+) -> MatrixResult:
+    """
+    Execute every planned round in order.
+
+    Each round samples the GPU separately, so the resulting samples can be
+    attributed to the round that produced them. A warmup failure aborts the
+    sweep; a formal failure is recorded and the sweep continues.
+    """
+
+    started_at = datetime.now().astimezone().isoformat()
+
+    results = []
+
+    for round_ in plan_rounds(config):
+
+        results.append(
+            await _run_round(client, config, round_)
+        )
+
+    return MatrixResult(
+        config=config,
+        rounds=results,
+        started_at=started_at,
+        ended_at=datetime.now().astimezone().isoformat(),
+    )
+
+
+async def _run_round(
+    client: httpx.AsyncClient,
+    config: MatrixConfig,
+    round_: Round,
+) -> RoundResult:
+    """Run the warmup and formal stage of one round."""
+
+    # Create GPU monitoring stop signal
+    stop = asyncio.Event()
+
+    # Start background GPU monitoring
+    monitor = asyncio.create_task(
+        monitor_gpu(
+            stop,
+            interval_s=config.gpu_interval_s,
+        )
+    )
+
+    started_at = datetime.now().astimezone().isoformat()
+
+    try:
+
+        # Optional serial warmup
+        warmup = None
+
+        if config.warmup_per_round:
+
+            warmup = await run_batch(
+                client,
+                model=config.model,
+                prompts=[config.prompt] * config.warmup_per_round,
+                concurrency=1,
+                provider=config.provider,
+                warmup=True,
+                max_tokens=config.max_tokens,
+                temperature=config.temperature,
+                timeout_s=config.timeout_s,
+            )
+
+            for request in warmup.results:
+
+                if not request.success:
+
+                    raise RuntimeError(
+                        f"Warmup failed: {request.error_type}"
+                    )
+
+        # Formal stage at the planned concurrency
+        formal = await run_batch(
+            client,
+            model=config.model,
+            prompts=[config.prompt] * config.requests_per_round,
+            concurrency=round_.concurrency,
+            provider=config.provider,
+            max_tokens=config.max_tokens,
+            temperature=config.temperature,
+            timeout_s=config.timeout_s,
+        )
+
+        ended_at = datetime.now().astimezone().isoformat()
+
+    finally:
+
+        # Always notify GPU monitoring to stop
+        stop.set()
+
+        samples = await monitor
+
+    # Tag every sample with the round that produced it
+    tagged = [
+        replace(sample, round_index=round_.index)
+        for sample in samples
+    ]
+
+    # Tag every request with its round
+    formal = _tag_round(formal, round_.index)
+
+    if warmup is not None:
+        warmup = _tag_round(warmup, round_.index)
+
+    return RoundResult(
+        round=round_,
+        started_at=started_at,
+        ended_at=ended_at,
+        formal=formal,
+        warmup=warmup,
+        gpu_samples=tagged,
+    )
+
+
+def _tag_round(batch: BatchResult, round_index: int) -> BatchResult:
+    """Attach the round index to every request in a batch."""
+
+    return replace(
+        batch,
+        results=[
+            replace(result, round_index=round_index)
+            for result in batch.results
+        ],
+    )

@@ -1,0 +1,236 @@
+import argparse
+import asyncio
+
+import httpx
+
+from .matrix import (
+    MatrixConfig,
+    plan_text,
+    run_matrix,
+)
+from .storage import save_matrix
+
+# Default service address for each protocol
+DEFAULT_URLS = {
+    "ollama": "http://127.0.0.1:11434",
+    "openai": "http://127.0.0.1:8000",
+}
+
+
+def _levels(text: str) -> tuple[int, ...]:
+    """Parse a comma separated concurrency list."""
+
+    try:
+
+        levels = tuple(
+            int(part) for part in text.split(",")
+            if part.strip()
+        )
+
+    except ValueError:
+
+        raise argparse.ArgumentTypeError(
+            "concurrency must look like 1,2,4"
+        ) from None
+
+    if not levels:
+
+        raise argparse.ArgumentTypeError(
+            "concurrency must list at least one level"
+        )
+
+    return levels
+
+
+def build_parser() -> argparse.ArgumentParser:
+
+    parser = argparse.ArgumentParser(
+        prog="llm_bench",
+        description="Run a concurrency sweep against a deployed service.",
+    )
+
+    parser.add_argument(
+        "action",
+        choices=("preview", "run"),
+        help="preview the planned rounds, or execute them",
+    )
+
+    parser.add_argument("--name", default="local-sweep")
+
+    parser.add_argument(
+        "--provider",
+        choices=tuple(DEFAULT_URLS),
+        default="ollama",
+    )
+
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="Service root URL. Defaults to the local port of the provider.",
+    )
+
+    parser.add_argument(
+        "--deployment",
+        default="local",
+        help="Deployment label, for example host or docker-bridge.",
+    )
+
+    parser.add_argument(
+        "--model",
+        default="qwen2.5:7b-instruct-q4_K_M",
+    )
+
+    parser.add_argument(
+        "--prompt",
+        default="请用300字左右介绍计算机操作系统的主要功能。",
+    )
+
+    parser.add_argument(
+        "--concurrency",
+        type=_levels,
+        default=(1,),
+        help="Comma separated levels, for example 1,2,4,8,16.",
+    )
+
+    parser.add_argument("--repeats", type=int, default=1)
+
+    parser.add_argument("--requests", type=int, default=6)
+
+    parser.add_argument("--warmup", type=int, default=1)
+
+    parser.add_argument("--max-tokens", type=int, default=256)
+
+    parser.add_argument("--temperature", type=float, default=0.0)
+
+    parser.add_argument("--timeout", type=float, default=180.0)
+
+    parser.add_argument("--gpu-interval", type=float, default=1.0)
+
+    parser.add_argument(
+        "--no-rotate",
+        action="store_true",
+        help="Keep the concurrency order identical in every repeat.",
+    )
+
+    parser.add_argument(
+        "--results",
+        default="results",
+        help="Directory that receives the sweep folder.",
+    )
+
+    return parser
+
+
+def build_config(args) -> MatrixConfig:
+
+    return MatrixConfig(
+        name=args.name,
+        model=args.model,
+        prompt=args.prompt,
+        provider=args.provider,
+        deployment=args.deployment,
+        concurrency=args.concurrency,
+        repeats=args.repeats,
+        requests_per_round=args.requests,
+        warmup_per_round=args.warmup,
+        max_tokens=args.max_tokens,
+        temperature=args.temperature,
+        timeout_s=args.timeout,
+        gpu_interval_s=args.gpu_interval,
+        rotate=not args.no_rotate,
+    )
+
+
+def format_groups(summary) -> str:
+    """Render the per-concurrency aggregate as a fixed-width table."""
+
+    def number(value, digits=2):
+
+        return "N/A" if value is None else f"{value:.{digits}f}"
+
+    header = (
+        f"{'Conc':>5} {'Rounds':>7} {'Success':>9} "
+        f"{'Out tok/s':>11} {'TTFT ms':>10} "
+        f"{'TPOT ms':>9} {'Lat ms':>10}"
+    )
+
+    lines = [header, "-" * len(header)]
+
+    for group in summary.groups:
+
+        lines.append(
+            f"{group.concurrency:>5} {group.rounds:>7} "
+            f"{number(group.success_rate, 3):>9} "
+            f"{number(group.output_tokens_per_second.median):>11} "
+            f"{number(group.ttft_mean_ms.median):>10} "
+            f"{number(group.tpot_mean_ms.median):>9} "
+            f"{number(group.latency_mean_ms.median):>10}"
+        )
+
+    return "\n".join(lines)
+
+
+async def run(args, config: MatrixConfig):
+
+    base_url = args.base_url or DEFAULT_URLS[config.provider]
+
+    print(plan_text(config))
+    print()
+    print(f"service: {base_url}")
+    print("running...")
+
+    async with httpx.AsyncClient(
+        base_url=base_url,
+        trust_env=False,
+    ) as client:
+
+        result = await run_matrix(client, config)
+
+    folder = save_matrix(result, args.results)
+
+    summary = result.summary
+
+    print()
+    print(format_groups(summary))
+
+    print("\n----- Saved Results -----")
+    print(folder.resolve())
+
+    if summary.successful_requests != summary.total_requests:
+
+        print(
+            f"failed requests: "
+            f"{summary.total_requests - summary.successful_requests}"
+        )
+
+        raise SystemExit(1)
+
+    return folder
+
+
+def main(argv=None) -> int:
+
+    args = build_parser().parse_args(argv)
+
+    try:
+
+        config = build_config(args)
+
+    except ValueError as error:
+
+        raise SystemExit(f"invalid configuration: {error}") from None
+
+    if args.action == "preview":
+
+        print(plan_text(config))
+
+        return 0
+
+    asyncio.run(run(args, config))
+
+    return 0
+
+
+if __name__ == "__main__":
+
+    raise SystemExit(main())

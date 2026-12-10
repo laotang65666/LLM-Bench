@@ -121,6 +121,39 @@ $LASTEXITCODE
 
 两条协议记录同一套客户端指标，差别在服务端字段：Ollama 会返回加载、输入处理和输出生成耗时，OpenAI 兼容接口通常不提供，对应字段留 `null`。token 计数取自服务端 `usage`，缓存命中取 `prompt_tokens_details.cached_tokens`，缺失留空、真实的 0 保留为 0。
 
+## 跑并发矩阵
+
+单轮实验用上面的示例；要按并发度扫描并重复多轮，用模块入口。
+
+```powershell
+# 先看轮次表，不联网、不写文件
+./.venv/Scripts/python.exe -m llm_bench preview --concurrency 1,2,4 --repeats 3 --requests 6
+
+# 真正执行，结果写到 results/sweep_*
+./.venv/Scripts/python.exe -m llm_bench run --concurrency 1,2,4 --repeats 3 --requests 6 --deployment host
+```
+
+轮数 = 并发档位数 × 重复次数。每个重复内部按并发档位顺序执行，默认每次重复把起点后移一位（`--no-rotate` 关闭），避免机器漂移总是落在同一档位。每轮单独采样 GPU，结束时在 `results/sweep_*` 下写四个文件。
+
+| 文件 | 内容 |
+| --- | --- |
+| `config.json` | 扫描配置：并发元组、重复次数、请求数、预热次数、provider、deployment |
+| `rounds.json` | 按执行顺序的逐轮记录，`warmup` 与 `formal` 两个批次各自保留逐请求指标 |
+| `gpu.csv` | 全部采样，`round_index` 标出所属轮次 |
+| `summary.json` | 按并发度聚合的结果：每项指标取各轮的中位数、最小值、最大值与有效轮数 |
+
+聚合口径：每轮先算出自己的吞吐与延迟分位数，再跨轮取中位数——不是把所有请求混在一起算尾延迟。成功率按 `成功数 / 总请求数` 汇总，失败请求留在分母里。预热批次的请求不计入任何统计。
+
+| 命令行参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--concurrency` | `1` | 逗号分隔的并发档位，例如 `1,2,4,8,16` |
+| `--repeats` | 1 | 每个档位重复几轮 |
+| `--requests` | 6 | 每轮正式请求数，不能小于最大并发档位 |
+| `--warmup` | 1 | 每轮串行预热次数，设为 0 跳过 |
+| `--gpu-interval` | 1.0 | 每轮 GPU 采样间隔，单位秒 |
+| `--no-rotate` | 关闭 | 保持每个重复的并发顺序一致 |
+| `--results` | `results` | 结果根目录 |
+
 ## 查看实验结果
 
 完整示例每次保存时都会在 `results/` 下新建独立目录。目录名中的时间对应创建目录的时刻。分析正式阶段时请使用 `summary.json` 中的起止时间。

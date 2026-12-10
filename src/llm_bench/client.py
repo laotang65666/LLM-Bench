@@ -47,6 +47,7 @@ class RequestResult:
     # Protocol and timeline metadata
     provider: str | None = None
     request_id: int | None = None
+    round_index: int | None = None
     started_at: str | None = None
     finished_at: str | None = None
 
