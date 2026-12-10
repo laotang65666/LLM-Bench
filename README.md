@@ -167,6 +167,17 @@ $LASTEXITCODE
 | `--ttft-slo` | 不启用 | goodput 目标：可接受的 TTFT 上限，单位毫秒 |
 | `--tpot-slo` | 不启用 | goodput 目标：可接受的 TPOT 上限，单位毫秒/token |
 | `--success-slo` | 0.99 | goodput 的整组成功率门槛 |
+| `--server-parallel` | 不声明 | 服务端并行度，例如 `OLLAMA_NUM_PARALLEL=2` 就填 2 |
+
+### 必须声明服务端并行度
+
+同一个"客户端并发 2"，在服务端并行度 1 时是纯排队（吞吐不变、TTFT 暴涨），在并行度 2 时是真批处理（吞吐接近翻倍、TTFT 不变）。**不写这个值，并发结论无法解释。**
+
+```powershell
+./.venv/Scripts/python.exe -m llm_bench run --concurrency 1,2,4 --server-parallel 2 --deployment host
+```
+
+该值由使用者声明，不是测量结果：Ollama 不通过 API 暴露它。它会写进 `config.json` 与 `summary.json`，`compare` 会把它当作可控字段；若某次扫描没有记录，对照表会写 `server parallelism not recorded`，而不是假装一致。
 
 ### 有效吞吐量 goodput
 

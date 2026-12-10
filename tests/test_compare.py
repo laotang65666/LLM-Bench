@@ -36,6 +36,7 @@ def write_sweep(
     prompt="hello",
     max_tokens=256,
     warmup=1,
+    parallel=1,
     gpu="NVIDIA GeForce RTX 4060",
     driver="550.54",
     groups=None,
@@ -55,6 +56,7 @@ def write_sweep(
             "temperature": 0.0,
             "requests_per_round": 3,
             "warmup_per_round": warmup,
+            "server_parallel": parallel,
         }),
         encoding="utf-8",
     )
@@ -270,3 +272,18 @@ def test_single_round_experiment_is_rejected(tmp_path):
     with pytest.raises(ValueError, match="groups"):
 
         load_sweep(folder)
+
+def test_server_parallel_is_recorded_and_disclosed(tmp_path):
+    """The one setting that makes a concurrency number interpretable."""
+
+    a = load_sweep(write_sweep(tmp_path / "a", parallel=1))
+
+    b = load_sweep(write_sweep(tmp_path / "b", parallel=2))
+
+    assert a.server_parallel == 1
+
+    notes = disclosable_differences([a, b])
+
+    assert any("server parallelism differs" in note for note in notes)
+
+    assert "parallel 2" in format_comparison([a, b])

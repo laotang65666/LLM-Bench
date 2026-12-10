@@ -145,6 +145,11 @@ def save_experiment(
         "model": result.config.model,
         "provider": result.config.provider,
         "deployment": result.config.deployment,
+        "server_parallel": getattr(
+            result.config,
+            "server_parallel",
+            None,
+        ),
 
         **asdict(result.summary),
     }

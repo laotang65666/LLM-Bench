@@ -5,6 +5,7 @@ from pathlib import Path
 
 # Fields that must match before two sweeps can be compared directly
 COMPARABLE_FIELDS = (
+    ("server_parallel", "server parallelism"),
     ("model", "model"),
     ("provider", "protocol"),
     ("max_tokens", "output limit"),
@@ -25,6 +26,7 @@ class SweepRecord:
     name: str
     provider: str
     deployment: str
+    server_parallel: int | None
     model: str
     prompt: str
     max_tokens: int | None
@@ -115,6 +117,11 @@ def load_sweep(folder: Path) -> SweepRecord:
             or "unknown"
         ),
         model=str(config.get("model") or summary.get("model") or "unknown"),
+        server_parallel=(
+            config.get("server_parallel")
+            if config.get("server_parallel") is not None
+            else summary.get("server_parallel")
+        ),
         prompt=str(config.get("prompt") or ""),
         max_tokens=config.get("max_tokens"),
         temperature=config.get("temperature"),
@@ -276,6 +283,7 @@ def format_comparison(records: list[SweepRecord]) -> str:
         lines.append(
             f"  {record.name} | {record.folder.name} | "
             f"{record.provider} | {record.model} | "
+            f"parallel {record.server_parallel or 'unknown'} | "
             f"{record.gpu or 'unknown GPU'} | "
             f"driver {record.driver or 'unknown'}"
         )

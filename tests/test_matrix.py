@@ -497,3 +497,48 @@ def test_bad_frame_does_not_abort_the_sweep(monkeypatch):
 
     # The sweep continued into the second round
     assert len(result.rounds[1].formal.results) == 2
+
+def test_server_parallel_defaults_to_none():
+
+    config = MatrixConfig(
+        name="demo",
+        model="demo-model",
+        prompt="hello",
+        requests_per_round=1,
+    )
+
+    assert config.server_parallel is None
+
+
+def test_server_parallel_round_trips():
+
+    config = make_config(server_parallel=2)
+
+    assert MatrixConfig(
+        **{
+            "name": config.name,
+            "model": config.model,
+            "prompt": config.prompt,
+            "provider": config.provider,
+            "deployment": config.deployment,
+            "server_parallel": config.server_parallel,
+            "concurrency": list(config.concurrency),
+            "repeats": config.repeats,
+            "requests_per_round": config.requests_per_round,
+            "warmup_per_round": config.warmup_per_round,
+            "max_tokens": config.max_tokens,
+            "temperature": config.temperature,
+            "timeout_s": config.timeout_s,
+            "gpu_interval_s": config.gpu_interval_s,
+            "rotate": config.rotate,
+            "slo": None,
+        }
+    ) == config
+
+
+@pytest.mark.parametrize("value", [0, -1, "2", 1.5])
+def test_invalid_server_parallel(value):
+
+    with pytest.raises(ValueError, match="server_parallel"):
+
+        make_config(server_parallel=value)

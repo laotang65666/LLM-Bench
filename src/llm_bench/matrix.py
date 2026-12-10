@@ -30,6 +30,11 @@ class MatrixConfig:
     provider: str = "ollama"
     deployment: str = "local"
 
+    # Server side parallelism, declared by the operator rather than measured.
+    # Without it a concurrency number cannot be interpreted: the same client
+    # concurrency is pure queueing at 1 and real batching above 1.
+    server_parallel: int | None = None
+
     # Sweep definition
     concurrency: tuple[int, ...] = (1,)
     repeats: int = 1
@@ -83,6 +88,15 @@ class MatrixConfig:
 
             raise ValueError(
                 f"provider must be one of {PROVIDERS}"
+            )
+
+        if self.server_parallel is not None and (
+            type(self.server_parallel) is not int
+            or self.server_parallel < 1
+        ):
+
+            raise ValueError(
+                "server_parallel must be an integer >= 1 or None"
             )
 
         # A sweep needs at least one concurrency level

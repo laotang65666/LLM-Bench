@@ -190,6 +190,7 @@ class MatrixSummary:
     model: str
     provider: str
     deployment: str
+    server_parallel: int | None = None
 
     rounds: int
     total_requests: int
@@ -326,6 +327,11 @@ def summarize_matrix(result: MatrixResult) -> MatrixSummary:
         model=result.config.model,
         provider=result.config.provider,
         deployment=result.config.deployment,
+        server_parallel=getattr(
+            result.config,
+            "server_parallel",
+            None,
+        ),
         rounds=len(result.rounds),
         total_requests=sum(g.total_requests for g in groups),
         successful_requests=sum(

@@ -174,6 +174,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Group level success floor for goodput, 0-1.",
     )
 
+    parser.add_argument(
+        "--server-parallel",
+        type=int,
+        default=None,
+        dest="server_parallel",
+        help="Declared server side parallelism, e.g. OLLAMA_NUM_PARALLEL. "
+        "Recorded with the results because it decides whether client "
+        "concurrency means queueing or batching.",
+    )
+
     return parser
 
 
@@ -201,6 +211,7 @@ def build_config(args) -> MatrixConfig:
         prompt=args.prompt,
         provider=args.provider,
         deployment=args.deployment,
+        server_parallel=args.server_parallel,
         concurrency=args.concurrency,
         repeats=args.repeats,
         requests_per_round=args.requests,
