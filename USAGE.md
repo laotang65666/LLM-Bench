@@ -1,0 +1,148 @@
+# 怎么用
+
+面向"我自己一周后回来还能照着做"的操作手册。所有命令在 **PowerShell** 里、仓库根目录 `E:\LLM-Lab\LLM-Bench` 下执行。
+
+---
+
+## 0. 每次开工先确认三件事
+
+```powershell
+Set-Location E:\LLM-Lab\LLM-Bench
+./.venv/Scripts/Activate.ps1
+python -c "import sys; print(sys.executable)"
+```
+
+第二条命令要输出 `E:\LLM-Lab\LLM-Bench\.venv\Scripts\python.exe`。不是这个路径就说明没激活，后面全部会失败。
+
+**模型和服务**：权重在 `E:\LLM-Lab\models\ollama`，必须用这个目录启动 Ollama，否则 `ollama list` 看不到 qwen2.5。
+
+```powershell
+Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue
+```
+
+- 有监听：先 `ollama list` 核对模型是否在里面。只有 `bge-m3` 说明用的是默认模型目录，**下面重新开一个**。
+- 没有监听：新开一个 PowerShell 窗口，粘贴并保持窗口开着：
+
+```powershell
+$env:OLLAMA_MODELS = "E:/LLM-Lab/models/ollama"
+$env:OLLAMA_HOST = "127.0.0.1:11434"
+$env:OLLAMA_NUM_PARALLEL = "2"     # 1 = 排队，2 以上才是真并行，结论完全相反
+ollama serve
+```
+
+**并行度必须记住你设的是几**，跑完要写进报告（界面里有"服务端并行度"这一栏）。
+
+---
+
+## 1. 最常用：用界面
+
+```powershell
+./.venv/Scripts/python.exe -m llm_bench serve --port 8123
+```
+
+浏览器打开 <http://127.0.0.1:8123/>。
+
+1. 左边"任务类型"选 **并发扫描 sweep**；
+2. 服务地址填 `http://127.0.0.1:11434`，模型填 `qwen2.5:7b-instruct-q4_K_M`；
+3. 部署标签填 `host`（换成容器时填 `docker-host` / `docker-bridge`）；
+4. **服务端并行度填你启动 Ollama 时设的数字**；
+5. 并发档位 `1,2,4`，重复 `3`，每轮请求 `6`，每轮预热 `1`；
+6. 想算 goodput 就填 TTFT 目标 `1000` 和 TPOT 目标 `50`（两个都填才生效）；
+7. 点 **开始**。
+
+右边出现任务行，进度 `3/9` 表示 9 轮里跑完 3 轮。跑完点那一行：两张曲线、逐档位表、右上"导出报告"下载单文件 HTML。
+
+勾选两条记录（或直接开 `/?compare=id1,id2`）看并排对照，下面会列出"哪些字段不一致、哪些根本没记录"。
+
+---
+
+## 2. 不想开界面：三条命令
+
+```powershell
+# 先看要跑多少轮、多少请求，不联网不写文件
+./.venv/Scripts/python.exe -m llm_bench preview --concurrency 1,2,4 --repeats 3 --requests 6
+
+# 真跑
+./.venv/Scripts/python.exe -m llm_bench run --concurrency 1,2,4 --repeats 3 --requests 6 `
+    --deployment host --server-parallel 2 --ttft-slo 1000 --tpot-slo 50
+
+# 写进 YAML 更省事（见 examples/sweep.yaml）
+./.venv/Scripts/python.exe -m llm_bench run --config ./examples/sweep.yaml
+```
+
+启动测量（冷 / 热首字）：
+
+```powershell
+./.venv/Scripts/python.exe -m llm_bench startup --unload-first   # 冷：先卸模型
+./.venv/Scripts/python.exe -m llm_bench startup                  # 热：模型已驻留
+```
+
+对照两个已完成的扫描目录：
+
+```powershell
+./.venv/Scripts/python.exe -m llm_bench compare ./results/sweep_AAA ./results/sweep_BBB
+```
+
+---
+
+## 3. 45 轮矩阵（三组部署对照）
+
+界面里任务类型选 **45 轮矩阵（多部署）**，填三行目标（标签 + 地址），底部会显示 `3 × 5 × 3 = 45 轮`。
+
+**别一上来就跑全量。** 先按这个规模验证参数（约 7 分钟）：
+
+| 字段 | 先验证 | 正式跑 |
+| --- | --- | --- |
+| 并发档位 | `1,2` | `1,2,4,8,16` |
+| 重复次数 | `1` | `3` |
+| 每轮请求 | `2` | `16` |
+
+确认没问题再改成正式参数。本机单轮 16 条请求约 100 秒，45 轮接近 75 分钟；中途可停，已完成的组不会丢。
+
+---
+
+## 4. 结果在哪
+
+```
+results/
+├── sweep_20261210_153155_xxxx/     一次扫描
+│   ├── config.json                 参数（含并行度、阈值）
+│   ├── rounds.json                 逐轮、逐请求记录
+│   ├── summary.json                按并发度聚合
+│   ├── environment.json            跑前跑后的机器与服务快照
+│   └── gpu.csv                     采样，round_index 标明属于哪轮
+├── startup_20261210_134153_xxxx/   一次启动测量
+│   ├── config.json / startup.json / environment.json
+└── campaign_20261210_153445_xxxx/  一次 45 轮矩阵
+    ├── campaign.json               计划、进度、各目标摘要
+    └── sweep_*/                    每个目标一个独立扫描
+```
+
+`results/runs.db` 是任务索引（界面列表用），删掉不影响结果文件。
+
+---
+
+## 5. 常见问题
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| `ollama list` 里没有 qwen2.5 | Ollama 用了默认模型目录。按第 0 步带 `OLLAMA_MODELS` 重启 |
+| 全部请求 `http_error` | 模型名不对，或服务地址指到了另一个 Ollama 实例 |
+| 并发 4 报"每轮请求数要 ≥ 最高并发档位" | 把每轮请求数提到 ≥ 最大档位 |
+| 并发升高但吞吐不涨、TTFT 暴涨 | 服务端 `OLLAMA_NUM_PARALLEL=1`，这是排队不是并行 |
+| 端口 8123 被占用 | 换 `--port 8124` |
+| 想中途停 | 界面点"停止"，或 `POST /runs/{id}/stop`；当前轮跑完才停 |
+| 图表不显示 | 刷新页面；若页面底部出现黄色"脚本错误"提示，把整句发我 |
+
+---
+
+## 6. 每次跑完要记的四件事
+
+写进实验记录，否则数据无法解释：
+
+1. **模型名与量化**（`qwen2.5:7b-instruct-q4_K_M`）
+2. **服务端并行度**（`OLLAMA_NUM_PARALLEL`）
+3. **goodput 阈值**（TTFT / TPOT / 成功率）
+4. **部署标签与 GPU**（`host` / `docker-bridge`，RTX 4060 Laptop 或 3090）
+
+这四项都在 `config.json` 和 `environment.json` 里，报告页也会列出来。
