@@ -32,4 +32,9 @@ api = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-llm_bench = ["static/*"]
+llm_bench = [
+    "static/*",
+    "static/ef/*",
+    "static/ef/contours/*",
+    "static/ef/fonts/*",
+]

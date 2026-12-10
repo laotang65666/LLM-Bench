@@ -1,201 +1,234 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
+<!doctype html>
+<html lang="zh-CN" data-ef-variant="coldstore">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LLM-Bench</title>
-<script src="/static/echarts.min.js"></script>
+<title>LLM-Bench · 推理基准</title>
+<script>
+  // ?theme=dark gives a stable target for screenshots and demos
+  try {
+    const asked = new URLSearchParams(location.search).get("theme");
+    const theme = asked || localStorage.getItem("theme");
+    if (theme) document.documentElement.dataset.theme = theme;
+  } catch (error) { /* first visit, follow the system */ }
+</script>
+<meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)">
+<script src="/static/ef/variant.js"></script>
+<link rel="stylesheet" href="/static/ef/endfield.css">
 <style>
-  :root {
-    --bg: #f6f7f9;
-    --card: #ffffff;
-    --line: #e2e5ea;
-    --ink: #1f2430;
-    --muted: #6b7280;
-    --accent: #1f5fa8;
-    --ok: #1f7a4d;
-    --warn: #b5651d;
-    --bad: #b3261e;
+  @font-face {
+    font-family: "Saira Variable";
+    src: url("/static/ef/fonts/Saira.ttf") format("truetype");
+    font-weight: 100 900;
+    font-stretch: 50% 125%;
+    font-display: swap;
   }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 24px;
-    font: 14px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-    color: var(--ink); background: var(--bg);
+  /* A kit rule may set display on a class, which would defeat [hidden] */
+  [hidden] { display: none !important; }
+
+  /* Layout only; colour, type and parts come from the kit */
+  main {
+    max-width: 88rem;
+    margin-inline: auto;
+    padding: clamp(1.25rem, 3vw, 2.25rem) var(--ef-pad) 4rem;
   }
-  h1 { font-size: 19px; margin: 0 0 4px; }
-  h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
-  .sub { color: var(--muted); margin: 0 0 20px; font-size: 13px; }
-  .grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 18px; align-items: start; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
-  .card + .card { margin-top: 18px; }
-  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
-  input, select, textarea {
-    width: 100%; padding: 7px 9px; font: inherit;
-    border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink);
+  .board {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+    gap: 1.25rem;
   }
-  textarea { resize: vertical; min-height: 54px; }
-  .row { display: flex; gap: 8px; }
-  .row > * { flex: 1; }
-  button {
-    font: inherit; padding: 9px 16px; border-radius: 8px; border: 1px solid var(--accent);
-    background: var(--accent); color: #fff; cursor: pointer;
+  .cols {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: start;
+    gap: 1.25rem;
+    margin-top: 1.5rem;
   }
-  button.ghost { background: #fff; color: var(--accent); }
-  button:disabled { opacity: .55; cursor: default; }
-  .actions { display: flex; gap: 8px; margin-top: 16px; }
-  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
-  th { color: var(--muted); font-weight: 600; font-size: 12px; }
-  tbody tr { cursor: pointer; }
-  tbody tr:hover { background: #f2f6fb; }
-  tbody tr.sel { background: #eaf2fb; }
-  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
-  .s-queued, .s-running { background: #fff3e0; color: var(--warn); }
-  .s-completed { background: #e6f4ec; color: var(--ok); }
-  .s-failed { background: #fdecea; color: var(--bad); }
-  .s-cancelled { background: #eef0f3; color: var(--muted); }
-  .bar { height: 6px; background: #eef0f3; border-radius: 999px; overflow: hidden; margin-top: 8px; }
-  .bar > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
-  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
-  .chart { height: 240px; }
-  .empty { color: var(--muted); font-size: 13px; padding: 18px 0; }
-  code { background: #f2f4f7; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  @media (max-width: 900px) {
+    .cols { grid-template-columns: 1fr; }
+  }
+  .form-grid { display: grid; gap: 0.9rem; }
+  .pair2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+  .charts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    gap: 1.25rem;
+    margin-top: 1rem;
+  }
+  .chart { height: 260px; }
+  .detail-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 1.5rem;
+    align-items: baseline;
+  }
+  .detail-head .ef-field { font-size: 0.82rem; }
+  .runs-empty { margin: 1.2rem 0 0; }
+  .ef-rows > li { position: relative; }
+  .ef-rows > li[aria-current="true"]::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 3px;
+    background: var(--ef-trace);
+  }
+  table.ef-table td.num, table.ef-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .chart-title { font-size: 0.78rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ef-ink-2); }
 </style>
 </head>
-<body>
+<body class="ef ef-contours">
+<div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
 
-<h1>LLM-Bench</h1>
-<p class="sub">同一台机器上跑并发扫描或启动测量，结果落到 <code>results/</code>。同一时间只允许一个任务。</p>
+<header class="ef-cmdbar">
+  <a class="brand" href="/"><span class="seal" aria-hidden="true">B</span>LLM-BENCH</a>
+  <nav aria-label="分区">
+    <a href="/" aria-current="page">概览<small>Overview</small></a>
+    <a href="#records">记录<small>Runs</small></a>
+    <a href="/docs">接口<small>API</small></a>
+  </nav>
+  <div class="util">
+    <span class="ef-field" id="clock">—</span>
+    <button class="ef-btn small" type="button" data-theme-toggle>深浅</button>
+  </div>
+</header>
 
-<div class="grid">
-  <div>
-    <div class="card">
-      <h2>新建任务</h2>
-
-      <label>任务类型</label>
-      <select id="kind">
-        <option value="sweep">并发扫描 sweep</option>
-        <option value="startup">启动测量 startup</option>
-      </select>
-
-      <div class="row">
-        <div>
-          <label>协议</label>
-          <select id="provider">
-            <option value="ollama">ollama</option>
-            <option value="openai">openai 兼容</option>
-          </select>
-        </div>
-        <div>
-          <label>服务地址</label>
-          <input id="base_url" value="http://127.0.0.1:11434">
-        </div>
+<main>
+  <section class="board" aria-label="总览">
+    <div class="ef-panel cut-br">
+      <h2><span class="ef-pair"><span class="ef-eyebrow">Runs</span><span>任务</span></span></h2>
+      <div class="ef-figs">
+        <div><b id="fig-total">0</b><span>累计</span></div>
+        <div><b id="fig-active">0</b><span>进行中</span></div>
       </div>
-
-      <label>模型</label>
-      <input id="model" value="qwen2.5:7b-instruct-q4_K_M">
-
-      <label>提示词</label>
-      <textarea id="prompt">请用300字左右介绍计算机操作系统的主要功能。</textarea>
-
-      <div class="row">
-        <div>
-          <label>部署标签</label>
-          <input id="deployment" value="host">
-        </div>
-        <div>
-          <label>服务端并行度</label>
-          <input id="server_parallel" type="number" min="1" placeholder="如 1 或 2">
-        </div>
-      </div>
-
-      <div class="row sweep-only">
-        <div>
-          <label>并发档位</label>
-          <input id="concurrency" value="1,2,4">
-        </div>
-        <div>
-          <label>重复次数</label>
-          <input id="repeats" type="number" min="1" value="3">
-        </div>
-      </div>
-
-      <div class="row sweep-only">
-        <div>
-          <label>每轮请求数</label>
-          <input id="requests" type="number" min="1" value="6">
-        </div>
-        <div>
-          <label>每轮预热</label>
-          <input id="warmup" type="number" min="0" value="1">
-        </div>
-      </div>
-
-      <div class="row sweep-only">
-        <div>
-          <label>TTFT 目标 ms</label>
-          <input id="ttft_slo" type="number" min="1" placeholder="如 1000">
-        </div>
-        <div>
-          <label>TPOT 目标 ms</label>
-          <input id="tpot_slo" type="number" min="1" placeholder="如 50">
-        </div>
-      </div>
-
-      <div class="startup-only" hidden>
-        <label>
-          <input id="unload_first" type="checkbox" style="width:auto">
-          先卸载模型（测冷启动）
-        </label>
-      </div>
-
-      <div class="actions">
-        <button id="submit">开始</button>
-        <button id="stop" class="ghost" disabled>停止</button>
-      </div>
-      <p class="hint">两个延迟目标都填才会算 goodput；漏填一个会报错。</p>
-      <p class="hint" id="msg"></p>
     </div>
+    <div class="ef-panel cut-bl tab-right">
+      <h2><span class="ef-pair"><span class="ef-eyebrow">Throughput</span><span>吞吐</span></span></h2>
+      <div class="ef-figs">
+        <div><b id="fig-tps">—</b><span>最近一次 tok/s</span></div>
+      </div>
+    </div>
+    <div class="ef-panel cut-tr">
+      <h2><span class="ef-pair"><span class="ef-eyebrow">Goodput</span><span>有效吞吐</span></span></h2>
+      <div class="ef-figs">
+        <div><b id="fig-gp">—</b><span id="fig-gp-note">未设目标</span></div>
+      </div>
+    </div>
+    <div class="ef-panel cut-tl tab-right">
+      <h2><span class="ef-pair"><span class="ef-eyebrow">TTFT</span><span>首字</span></span></h2>
+      <div class="ef-figs">
+        <div><b id="fig-ttft">—</b><span>最近一次 ms</span></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="cols">
+    <section class="ef-panel">
+      <h2><span class="ef-pair"><span class="ef-eyebrow">New Run</span><span>新建任务</span></span></h2>
+      <form class="ef-form form-grid" onsubmit="return false">
+        <label class="field"><span>任务类型</span>
+          <select id="kind">
+            <option value="sweep">并发扫描 sweep</option>
+            <option value="startup">启动测量 startup</option>
+          </select>
+        </label>
+        <div class="pair2">
+          <label class="field"><span>协议</span>
+            <select id="provider">
+              <option value="ollama">ollama</option>
+              <option value="openai">openai 兼容</option>
+            </select>
+          </label>
+          <label class="field"><span>服务地址</span><input id="base_url" value="http://127.0.0.1:11434"></label>
+        </div>
+        <label class="field"><span>模型</span><input id="model" value="qwen2.5:7b-instruct-q4_K_M"></label>
+        <label class="field"><span>提示词</span><textarea id="prompt" rows="2" style="width:100%;padding:.45rem .6rem;border:1px solid var(--ef-rule);background:var(--ef-panel);color:var(--ef-ink);font-family:var(--ef-font-text)">请用300字左右介绍计算机操作系统的主要功能。</textarea></label>
+        <div class="pair2">
+          <label class="field"><span>部署标签</span><input id="deployment" value="host"></label>
+          <label class="field"><span>服务端并行度</span><input id="server_parallel" type="number" min="1" placeholder="1 或 2"></label>
+        </div>
+        <div class="pair2 sweep-only">
+          <label class="field"><span>并发档位</span><input id="concurrency" value="1,2,4"></label>
+          <label class="field"><span>重复次数</span><input id="repeats" type="number" min="1" value="3"></label>
+        </div>
+        <div class="pair2 sweep-only">
+          <label class="field"><span>每轮请求</span><input id="requests" type="number" min="1" value="6"></label>
+          <label class="field"><span>每轮预热</span><input id="warmup" type="number" min="0" value="1"></label>
+        </div>
+        <div class="pair2 sweep-only">
+          <label class="field"><span>TTFT 目标 ms</span><input id="ttft_slo" type="number" min="1" placeholder="1000"></label>
+          <label class="field"><span>TPOT 目标 ms</span><input id="tpot_slo" type="number" min="1" placeholder="50"></label>
+        </div>
+        <label class="startup-only field" hidden><span>冷启动</span>
+          <span class="ef-field"><input id="unload_first" type="checkbox"> 先卸载模型再测量</span>
+        </label>
+        <p class="ef-actions">
+          <button class="ef-btn go" id="submit" type="button">开始</button>
+          <button class="ef-btn" id="stop" type="button" disabled>停止</button>
+        </p>
+        <p class="ef-notice" id="msg" data-flag="提示" hidden></p>
+      </form>
+    </section>
+
+    <section class="ef-panel" id="records">
+      <h2><span class="ef-pair"><span class="ef-eyebrow">Runs</span><span>任务记录</span></span>
+        <span class="ef-field" id="runs-count">0 条</span></h2>
+      <ul class="ef-rows" id="runs"></ul>
+      <p class="ef-field runs-empty" id="runs-empty">还没有任务。左侧填好参数后开始，结果会写进 results/。</p>
+    </section>
   </div>
 
-  <div>
-    <div class="card">
-      <h2>任务</h2>
-      <table>
-        <thead>
-          <tr><th>时间</th><th>类型</th><th>名称</th><th>状态</th><th>进度</th></tr>
-        </thead>
-        <tbody id="runs"></tbody>
-      </table>
-      <div class="empty" id="runs-empty">还没有任务。</div>
-    </div>
-
-    <div class="card" id="detail-card" hidden>
-      <h2 id="detail-title">任务详情</h2>
-      <div id="detail-meta"></div>
-      <div class="bar"><i id="detail-bar"></i></div>
-      <div class="charts">
+  <section class="ef-panel" id="detail" hidden style="margin-top:1.5rem">
+    <h2><span class="ef-pair"><span class="ef-eyebrow">Detail</span><span id="detail-title">任务详情</span></span>
+      <span class="ef-field" id="detail-progress">—</span></h2>
+    <div class="detail-head" id="detail-meta"></div>
+    <div class="charts">
+      <div>
+        <div class="chart-title">Throughput · tok/s</div>
         <div class="chart" id="chart-throughput"></div>
+      </div>
+      <div>
+        <div class="chart-title">Latency · ms（对数轴）</div>
         <div class="chart" id="chart-latency"></div>
       </div>
-      <div id="groups"></div>
     </div>
-  </div>
-</div>
+    <div id="groups"></div>
+  </section>
+</main>
 
-<script>
+<script src="/static/echarts.min.js"></script>
+<script type="module">
+import { wireTheme, wireReadouts } from "/static/ef/fx.js";
+
 const $ = (id) => document.getElementById(id);
 let selected = null;
 let charts = {};
-let summaryLoaded = null;
+let summaryFor = null;
+
+wireTheme();
+wireReadouts(document);
+
+// Surface script failures on the page instead of only in the console
+window.addEventListener("error", (event) => notice("脚本错误：" + event.message));
+window.addEventListener("unhandledrejection", (event) => {
+  const reason = event.reason;
+  notice("请求失败：" + (reason && reason.message ? reason.message : reason));
+});
+
+function clock() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  $("clock").textContent =
+    `${now.getFullYear()}.${pad(now.getMonth() + 1)}.${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+}
+clock();
+setInterval(clock, 30_000);
 
 async function api(path, options) {
   const response = await fetch(path, options);
   const text = await response.text();
   let body = null;
-  try { body = text ? JSON.parse(text) : null; } catch (_) { body = text; }
+  try { body = text ? JSON.parse(text) : null; } catch (error) { body = text; }
   if (!response.ok) {
     const detail = body && body.detail ? body.detail : response.status;
     throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
@@ -204,16 +237,15 @@ async function api(path, options) {
 }
 
 function levels(text) {
-  return text.split(",").map((part) => parseInt(part.trim(), 10)).filter((n) => !Number.isNaN(n));
+  return text.split(",").map((p) => parseInt(p.trim(), 10)).filter((n) => !Number.isNaN(n));
 }
 
 function buildConfig() {
   const kind = $("kind").value;
-  const provider = $("provider").value;
   const common = {
     model: $("model").value.trim(),
     prompt: $("prompt").value,
-    provider,
+    provider: $("provider").value,
     deployment: $("deployment").value.trim() || "local",
   };
   const parallel = $("server_parallel").value.trim();
@@ -239,26 +271,45 @@ function buildConfig() {
   return common;
 }
 
+function notice(text) {
+  const box = $("msg");
+  if (!text) { box.hidden = true; box.textContent = ""; return; }
+  box.hidden = false;
+  box.textContent = text;
+}
+
+const STATE = {
+  queued: ["排队", "is-draft"],
+  running: ["运行中", "is-alert"],
+  completed: ["完成", ""],
+  failed: ["失败", "is-alert"],
+  cancelled: ["已停止", "is-draft"],
+};
+
+function stateTag(status) {
+  const [label, cls] = STATE[status] || [status, ""];
+  return `<span class="ef-state ${cls}">${label}</span>`;
+}
+
 async function submit() {
-  $("msg").textContent = "";
+  notice("");
   $("submit").disabled = true;
   try {
-    const payload = {
-      kind: $("kind").value,
-      base_url: $("base_url").value.trim(),
-      config: buildConfig(),
-    };
     const run = await api("/runs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        kind: $("kind").value,
+        base_url: $("base_url").value.trim(),
+        config: buildConfig(),
+      }),
     });
     selected = run.id;
-    summaryLoaded = null;
+    summaryFor = null;
     await refreshRuns();
     await refreshDetail();
   } catch (error) {
-    $("msg").textContent = "提交失败：" + error.message;
+    notice("提交失败：" + error.message);
   } finally {
     $("submit").disabled = false;
   }
@@ -268,151 +319,223 @@ async function stop() {
   if (!selected) return;
   try {
     await api(`/runs/${selected}/stop`, { method: "POST" });
-    $("msg").textContent = "已请求停止，当前轮跑完后结束。";
+    notice("已请求停止，当前轮跑完后结束。");
   } catch (error) {
-    $("msg").textContent = "停止失败：" + error.message;
+    notice("停止失败：" + error.message);
   }
 }
 
 async function refreshRuns() {
   const runs = await api("/runs");
-  const body = $("runs");
-  body.innerHTML = "";
+  const list = $("runs");
+  list.innerHTML = "";
   $("runs-empty").hidden = runs.length > 0;
+  $("runs-count").textContent = `${runs.length} 条`;
+  setFig("fig-total", runs.length);
+  setFig("fig-active", runs.filter((r) => r.status === "queued" || r.status === "running").length);
+
   for (const run of runs) {
-    const tr = document.createElement("tr");
-    if (run.id === selected) tr.className = "sel";
-    tr.innerHTML = `
-      <td>${(run.created_at || "").slice(11, 19)}</td>
-      <td>${run.kind}</td>
-      <td>${run.name}</td>
-      <td><span class="pill s-${run.status}">${run.status}</span></td>
-      <td>${run.rounds_done}/${run.rounds_total}</td>`;
-    tr.onclick = async () => {
+    const li = document.createElement("li");
+    if (run.id === selected) li.setAttribute("aria-current", "true");
+    const when = (run.created_at || "").slice(5, 16).replace("T", " ");
+    li.innerHTML = `
+      <div>
+        <div>${run.name} ${stateTag(run.status)}</div>
+        <div class="meta"><span>${run.kind}</span><span>${run.rounds_done} / ${run.rounds_total}</span><span>${when}</span></div>
+      </div>
+      <div class="acts"><span class="ef-field">${run.id.slice(0, 8)}</span></div>`;
+    li.addEventListener("click", async () => {
       selected = run.id;
-      summaryLoaded = null;
+      summaryFor = null;
       await refreshRuns();
       await refreshDetail();
-    };
-    body.appendChild(tr);
+    });
+    list.appendChild(li);
   }
 
-  // Open on the newest run so charts appear without a click
   if (!selected && runs.length) {
     selected = runs[0].id;
     refreshDetail().catch(() => {});
   }
 }
 
-function fmt(value, digits) {
-  return value === null || value === undefined ? "—" : Number(value).toFixed(digits);
+function token(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-function renderGroups(groups) {
-  const rows = groups.map((group) => {
-    const good = group.goodput
-      ? fmt(group.goodput.tokens_per_second.median, 2)
-      : "—";
-    const qualified = group.goodput && group.goodput.qualifying_rate !== null
-      ? (group.goodput.qualifying_rate * 100).toFixed(0) + "%"
-      : "—";
-    return `<tr>
-      <td>${group.concurrency}</td>
-      <td>${group.rounds}</td>
-      <td>${group.successful_requests}/${group.total_requests}</td>
-      <td>${fmt(group.output_tokens_per_second.median, 2)}</td>
-      <td>${fmt(group.ttft_mean_ms.median, 0)}</td>
-      <td>${fmt(group.tpot_mean_ms.median, 1)}</td>
-      <td>${fmt(group.latency_median_ms.median, 0)}</td>
-      <td>${good}</td>
-      <td>${qualified}</td>
-    </tr>`;
-  }).join("");
-  return `<table>
-    <thead><tr><th>并发</th><th>轮数</th><th>成功</th><th>吞吐 tok/s</th>
-    <th>TTFT ms</th><th>TPOT ms</th><th>延迟中位 ms</th><th>goodput</th><th>合格率</th></tr></thead>
-    <tbody>${rows}</tbody></table>`;
+function palette() {
+  return {
+    ink: token("--ef-ink"),
+    ink2: token("--ef-ink-2"),
+    rule: token("--ef-rule"),
+    panel: token("--ef-panel"),
+    trace: token("--ef-trace"),
+    signal: token("--ef-signal"),
+  };
+}
+
+function axisStyle(colour) {
+  return {
+    axisLine: { lineStyle: { color: colour, width: 1 } },
+    axisTick: { show: false },
+    splitLine: { lineStyle: { color: colour, width: 1, type: "solid", opacity: 0.35 } },
+    axisLabel: { color: colour, fontFamily: "Saira Variable, sans-serif", fontSize: 11 },
+  };
 }
 
 function renderCharts(summary) {
+  const p = palette();
   const groups = summary.groups || [];
-  const x = groups.map((g) => g.concurrency);
+  const x = groups.map((g) => String(g.concurrency));
   const raw = groups.map((g) => g.output_tokens_per_second.median);
   const good = groups.map((g) => (g.goodput ? g.goodput.tokens_per_second.median : null));
   const ttft = groups.map((g) => g.ttft_mean_ms.median);
   const tpot = groups.map((g) => g.tpot_mean_ms.median);
+  const hasGoodput = good.some((v) => v !== null);
+
+  const base = {
+    backgroundColor: "transparent",
+    textStyle: { fontFamily: "Saira Variable, sans-serif" },
+    grid: { left: 46, right: 18, top: 18, bottom: 34 },
+    tooltip: {
+      trigger: "axis",
+      backgroundColor: p.panel,
+      borderColor: p.rule,
+      borderWidth: 1,
+      textStyle: { color: p.ink, fontSize: 12, fontFamily: "Saira Variable, sans-serif" },
+      axisPointer: { type: "line", lineStyle: { color: p.trace, width: 1 } },
+    },
+    xAxis: { type: "category", data: x, boundaryGap: false, ...axisStyle(p.ink2) },
+  };
 
   charts.throughput = charts.throughput || echarts.init($("chart-throughput"));
   charts.latency = charts.latency || echarts.init($("chart-latency"));
 
-  const hasGoodput = good.some((v) => v !== null);
-
   charts.throughput.setOption({
-    title: { text: "吞吐 vs 并发 (tok/s)", textStyle: { fontSize: 13 } },
-    tooltip: { trigger: "axis" },
-    legend: { bottom: 0, textStyle: { fontSize: 11 } },
-    grid: { left: 48, right: 16, top: 40, bottom: 48 },
-    xAxis: { type: "category", data: x },
-    yAxis: { type: "value" },
+    ...base,
+    yAxis: { type: "value", ...axisStyle(p.ink2) },
     series: [
-      { name: "原始吞吐", type: "line", data: raw, symbolSize: 7 },
-      ...(hasGoodput ? [{ name: "goodput", type: "line", data: good, symbolSize: 7 }] : []),
+      {
+        name: "原始吞吐", type: "line", data: raw, symbol: "rect", symbolSize: 6,
+        lineStyle: { color: p.ink, width: 2 }, itemStyle: { color: p.ink },
+      },
+      ...(hasGoodput ? [{
+        name: "goodput", type: "line", data: good, symbol: "rect", symbolSize: 6,
+        lineStyle: { color: p.ink2, width: 2, type: "dashed" }, itemStyle: { color: p.ink2 },
+      }] : []),
     ],
   }, true);
 
   charts.latency.setOption({
-    title: { text: "延迟 vs 并发 (ms, 对数轴)", textStyle: { fontSize: 13 } },
-    tooltip: { trigger: "axis" },
-    legend: { bottom: 0, textStyle: { fontSize: 11 } },
-    grid: { left: 56, right: 16, top: 40, bottom: 48 },
-    xAxis: { type: "category", data: x },
-    yAxis: { type: "log" },
+    ...base,
+    yAxis: { type: "log", ...axisStyle(p.ink2) },
     series: [
-      { name: "TTFT", type: "line", data: ttft, symbolSize: 7 },
-      { name: "TPOT", type: "line", data: tpot, symbolSize: 7 },
+      {
+        name: "TTFT", type: "line", data: ttft, symbol: "rect", symbolSize: 6,
+        lineStyle: { color: p.ink, width: 2 }, itemStyle: { color: p.ink },
+      },
+      {
+        name: "TPOT", type: "line", data: tpot, symbol: "rect", symbolSize: 6,
+        lineStyle: { color: p.ink2, width: 2, type: "dashed" }, itemStyle: { color: p.ink2 },
+      },
     ],
   }, true);
+}
+
+function setFig(id, value) {
+  const node = $(id);
+  const text = String(value);
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function fmt(value, digits) {
+  return value === null || value === undefined ? "—" : Number(value).toFixed(digits);
+}
+
+function groupTable(groups) {
+  const rows = groups.map((g) => {
+    const good = g.goodput ? fmt(g.goodput.tokens_per_second.median, 2) : "—";
+    const rate = g.goodput && g.goodput.qualifying_rate !== null
+      ? (g.goodput.qualifying_rate * 100).toFixed(0) + "%" : "—";
+    return `<tr>
+      <td class="num">${g.concurrency}</td>
+      <td class="num">${g.rounds}</td>
+      <td class="num">${g.successful_requests}/${g.total_requests}</td>
+      <td class="num">${fmt(g.output_tokens_per_second.median, 2)}</td>
+      <td class="num">${fmt(g.ttft_mean_ms.median, 0)}</td>
+      <td class="num">${fmt(g.tpot_mean_ms.median, 1)}</td>
+      <td class="num">${fmt(g.latency_median_ms.median, 0)}</td>
+      <td class="num">${good}</td>
+      <td class="num">${rate}</td>
+    </tr>`;
+  }).join("");
+  return `<table class="ef-table" style="margin-top:1.25rem">
+    <thead><tr><th class="num">并发</th><th class="num">轮数</th><th class="num">成功</th>
+    <th class="num">吞吐 tok/s</th><th class="num">TTFT ms</th><th class="num">TPOT ms</th>
+    <th class="num">延迟中位 ms</th><th class="num">goodput</th><th class="num">合格率</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+function startupLedger(summary) {
+  const rows = [
+    ["冷启动", summary.cold === null ? "未知" : (summary.cold ? "是" : "否")],
+    ["就绪", fmt(summary.ready_s * 1000, 1) + " ms"],
+    ["首字", fmt(summary.first_token_ms, 1) + " ms"],
+    ["加载", fmt(summary.load_ms, 1) + " ms"],
+  ];
+  const notes = (summary.notes || []).join("；");
+  return `<ul class="ef-ledger" style="margin-top:1.25rem">
+    ${rows.map(([k, v]) => `<li><span>${k}</span><span class="ef-field">${v}</span></li>`).join("")}
+    ${notes ? `<li><span>备注</span><span class="ef-field warn">${notes}</span></li>` : ""}
+  </ul>`;
 }
 
 async function refreshDetail() {
   if (!selected) return;
   const run = await api(`/runs/${selected}`);
-  $("detail-card").hidden = false;
+  $("detail").hidden = false;
   $("detail-title").textContent = `${run.kind} · ${run.name}`;
-
-  const percent = run.rounds_total ? (run.rounds_done / run.rounds_total) * 100 : 0;
-  $("detail-bar").style.width = percent + "%";
+  $("detail-progress").textContent = `${run.rounds_done} / ${run.rounds_total}`;
   $("stop").disabled = !(run.status === "queued" || run.status === "running");
 
+  const folder = run.folder ? run.folder.split("\\").pop() : "—";
   $("detail-meta").innerHTML = `
-    <p class="hint">id <code>${run.id}</code> · 状态 <span class="pill s-${run.status}">${run.status}</span>
-    · 进度 ${run.rounds_done}/${run.rounds_total}
-    ${run.folder ? `· 目录 <code>${run.folder.split("\\\\").pop()}</code>` : ""}</p>
-    ${run.error ? `<p class="hint" style="color:#b3261e">${run.error}</p>` : ""}`;
+    <span class="ef-field warn">${stateTag(run.status)}</span>
+    <span class="ef-field">id ${run.id}</span>
+    <span class="ef-field">${folder}</span>
+    <span class="ef-field">${run.base_url || ""}</span>
+    ${run.error ? `<span class="ef-field warn">${run.error}</span>` : ""}`;
 
-  if (run.status === "completed" || run.status === "cancelled") {
-    if (summaryLoaded !== run.id) {
-      try {
-        const summary = await api(`/runs/${run.id}/summary`);
-        if (run.kind === "sweep") {
-          renderCharts(summary);
-          $("groups").innerHTML = renderGroups(summary.groups || []);
-        } else {
-          $("groups").innerHTML = `<table><tbody>
-            <tr><td>冷启动</td><td>${summary.cold}</td></tr>
-            <tr><td>就绪</td><td>${fmt(summary.ready_s * 1000, 1)} ms</td></tr>
-            <tr><td>首字</td><td>${fmt(summary.first_token_ms, 1)} ms</td></tr>
-            <tr><td>加载</td><td>${fmt(summary.load_ms, 1)} ms</td></tr>
-            <tr><td>备注</td><td>${(summary.notes || []).join("；") || "—"}</td></tr>
-          </tbody></table>`;
-          $("chart-throughput").innerHTML = "";
-          $("chart-latency").innerHTML = "";
-        }
-        summaryLoaded = run.id;
-      } catch (error) {
-        $("groups").innerHTML = `<p class="hint">读取摘要失败：${error.message}</p>`;
+  if (run.status !== "completed" && run.status !== "cancelled") return;
+  if (summaryFor === run.id) return;
+
+  try {
+    const summary = await api(`/runs/${run.id}/summary`);
+    if (run.kind === "sweep") {
+      renderCharts(summary);
+      $("groups").innerHTML = groupTable(summary.groups || []);
+      const first = (summary.groups || [])[0];
+      if (first) {
+        setFig("fig-tps", fmt(first.output_tokens_per_second.median, 1));
+        setFig("fig-ttft", fmt(first.ttft_mean_ms.median, 0));
+        const gp = first.goodput;
+        setFig("fig-gp", gp ? fmt(gp.tokens_per_second.median, 1) : "—");
+        $("fig-gp-note").textContent = gp
+          ? `TTFT ≤ ${gp.ttft_ms} ms`
+          : "未设目标";
       }
+    } else {
+      $("groups").innerHTML = startupLedger(summary);
+      $("chart-throughput").parentElement.hidden = true;
+      $("chart-latency").parentElement.hidden = true;
+      setFig("fig-tps", "—");
+      setFig("fig-ttft", fmt(summary.first_token_ms, 0));
+      setFig("fig-gp", "—");
+      $("fig-gp-note").textContent = summary.cold ? "冷启动" : "模型已驻留";
     }
+    summaryFor = run.id;
+  } catch (error) {
+    $("groups").innerHTML = `<p class="ef-notice" data-flag="读取失败">${error.message}</p>`;
   }
 }
 
@@ -428,6 +551,12 @@ $("stop").addEventListener("click", stop);
 window.addEventListener("resize", () => {
   Object.values(charts).forEach((chart) => chart && chart.resize());
 });
+new MutationObserver(() => {
+  if (summaryFor) {
+    summaryFor = null;
+    refreshDetail().catch(() => {});
+  }
+}).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
 syncKind();
 refreshRuns().catch(() => {});

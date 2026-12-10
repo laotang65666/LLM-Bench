@@ -285,6 +285,12 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8123/runs -Body $body -ContentTy
 
 页面是单个静态文件，ECharts 已随包附带（`src/llm_bench/static/echarts.min.js`），**不依赖 CDN，离线也能用**。它只调用上面那几个接口，改样式直接改 `index.html`，刷新即见，没有构建步骤。
 
+#### 界面风格
+
+变体卡：**冷库（ice / cool / tight / grid / standard / calm）** —— 数据与监控类工具对应的预设：强调色青、纸色偏青灰、切角收紧、网格底纹、密度标准、动效收敛。页面类型是"控制台"：深色命令栏、大数字看板、下面是干活用的列表和表单。`?theme=dark` 或右上角"深浅"可切换深色。
+
+样式来自本地安装的 `endfield-ui` skill，资产已随包复制到 `src/llm_bench/static/ef/`（`endfield.css`、`fx.js`、`variant.js`、等高线 SVG、Saira 可变字体及其 SIL OFL 许可证）。看板上的数字全部来自接口，没有占位值。
+
 ## 测启动
 
 稳态扫描回答"跑起来以后有多快"，启动测量回答"从启动到能接受请求要多久、首个请求等了多久"。
