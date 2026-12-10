@@ -26,6 +26,21 @@ def test_parse_gpu_csv():
     assert b.power_w is None
 
 
+def test_unavailable_and_malformed_metrics_are_missing():
+    [sample] = parse_gpu_csv(
+        "2026/12/08 09:11:59.362, 0, 8192, n/a, [Unknown Error], bad, 0, nan, -, 405"
+    )
+    assert sample.gpu_index == 0
+    assert sample.memory_total_mib == 8192
+    assert sample.memory_used_mib is None
+    assert sample.memory_free_mib is None
+    assert sample.utilization_pct is None
+    assert sample.temperature_c == 0
+    assert sample.power_w is None
+    assert sample.graphics_clock_mhz is None
+    assert sample.memory_clock_mhz == 405
+
+
 def test_bad_column_count():
 
     with pytest.raises(ValueError, match="Expected 10 fields"):

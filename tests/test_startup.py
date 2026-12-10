@@ -288,12 +288,27 @@ def test_model_name_matching_ignores_implicit_tag(monkeypatch):
         lambda service=None: None,
     )
 
-    # The server reports the bare name, the configuration names a tag
+    # The server omits the tag, the configuration spells out ":latest"
+    fake = Fake(resident=["qwen2.5"], load_ns=0)
+
+    result = run_startup(fake, make_config(model="qwen2.5:latest"))
+
+    assert result.cold is False
+
+
+def test_a_different_tag_is_a_different_model(monkeypatch):
+
+    monkeypatch.setattr(
+        "llm_bench.startup.capture_environment",
+        lambda service=None: None,
+    )
+
+    # Asking for 7b must not be satisfied by a server that only has the base name
     fake = Fake(resident=["qwen2.5"], load_ns=0)
 
     result = run_startup(fake, make_config(model="qwen2.5:7b"))
 
-    assert result.cold is False
+    assert result.cold is True
 
 
 @pytest.mark.parametrize(

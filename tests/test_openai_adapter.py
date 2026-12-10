@@ -395,16 +395,44 @@ def test_single_body_response(monkeypatch):
     assert result.timing.tpot_ms is None
 
 
+@pytest.mark.parametrize("control", ["event: message", "id: 12", "retry: 2000", "data:   "])
+def test_sse_control_and_empty_data_lines_are_skipped(monkeypatch, control):
+    result = run_timed(monkeypatch, [(0, control), (10, sse(text_frame("hi"))), (20, "data: [DONE]")])
+    assert result.success
+    assert result.text_chunks == 1
+
+
+def test_openai_null_error_is_accepted(monkeypatch):
+    frame = text_frame("hi")
+    frame["error"] = None
+    result = run_timed(monkeypatch, [(10, sse(frame)), (20, "data: [DONE]")])
+    assert result.success
+    assert result.text_chunks == 1
+
+
+def test_utf8_split_across_chunks_and_crlf():
+    class SplitStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"\xe2'
+            yield b'\x82\xac"}}]}\r'
+            yield b'\n\r\ndata: [DONE]'
+
+    result = run_mock(lambda request: httpx.Response(200, stream=SplitStream()))
+    assert result.success
+    assert result.text_chunks == 1
+
+
 def test_http_error():
 
     def handler(request):
-        return httpx.Response(503, json={"error": "busy"})
+        return httpx.Response(503, stream=SSEStream([(0, '{"error":"busy"}')]))
 
     result = run_mock(handler)
 
     assert not result.success
 
     assert result.error_type == "http_error"
+    assert result.error_detail == 'HTTP 503: {"error":"busy"}'
 
     assert result.timing.ttft_ms is None
 

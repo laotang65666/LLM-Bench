@@ -18,6 +18,8 @@ from pathlib import Path
 
 import httpx
 
+from .client import model_matches
+
 
 @dataclass(frozen=True, kw_only=True)
 class LauncherConfig:
@@ -180,7 +182,7 @@ def announce(config: LauncherConfig, models: list[str] | None) -> None:
 
         print(f"  服务里有    {', '.join(models)}")
 
-        if not any(config.model.split(":")[0] in name for name in models):
+        if not model_matches(config.model, models):
 
             print(
                 f"  ⚠ 这个服务里没有 {config.model}。两种处理："

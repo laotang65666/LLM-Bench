@@ -1,4 +1,5 @@
 import csv
+import math
 import subprocess
 
 from llm_bench.monitoring.models import GPUSample
@@ -22,10 +23,16 @@ FIELDS = (
 def _number(value, convert):
     """Convert a numeric field or return None if unavailable."""
 
-    if value in {"", "N/A", "[N/A]", "[Not Supported]"}:
+    if value in {"", "N/A", "n/a", "[N/A]", "[Not Supported]", "[Unknown Error]"}:
         return None
 
-    return convert(value)
+    try:
+        number = convert(value)
+    except ValueError:
+        return None
+    if isinstance(number, float) and not math.isfinite(number):
+        return None
+    return number
 
 
 def parse_gpu_csv(text: str) -> list[GPUSample]:

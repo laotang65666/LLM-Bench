@@ -162,7 +162,7 @@ def load_gpu_samples(path):
         if util is None or stamp is None or key is None:
             continue
         gpu = safe_float(row.get("gpu_index"))
-        samples.setdefault((int(key), int(gpu) if gpu is not None else 0), []).append(
+        samples.setdefault((int(key), int(gpu) if gpu is not None else None), []).append(
             (stamp, util)
         )
     for series in samples.values():
@@ -411,18 +411,17 @@ def plot_ttft_tpot(groups, path, title_suffix=""):
         (axes[0], ttft, "TTFT median (whiskers: min-max)", COLOR_MEDIAN,
          ttft_label, log_scale, ""),
         (axes[1], tpot, "TPOT median (whiskers: min-max)", COLOR_SECOND,
-         "TPOT (ms, linear scale)", False, spread_note(tpot)),
+         "TPOT (ms/token, linear scale)", False, spread_note(tpot, " ms/token")),
     )
     for ax, points, label, color, ylabel, log_scale, note in panels:
+        title = ylabel.split(" (", 1)[0] + " vs concurrency" + title_suffix
         if not points:
             empty_message(ax, "no samples (count == 0 or missing)")
-            ax.set_title("TTFT vs concurrency" if log_scale else "TPOT vs concurrency",
-                         fontsize=11)
+            ax.set_title(title, fontsize=11)
             continue
         draw_series(ax, points, label, color, log_scale=log_scale)
         ax.legend(fontsize=8, loc="best")
-        style_axes(ax, ylabel.split(" (")[0] + " vs concurrency" + title_suffix,
-                   "Concurrency", ylabel)
+        style_axes(ax, title, "Concurrency", ylabel)
         if note:
             ax.text(0.02, 0.03, note, transform=ax.transAxes, ha="left", va="bottom",
                     fontsize=8, color="#555555", zorder=6,
@@ -475,8 +474,8 @@ def plot_latency_percentiles(groups, path, title_suffix=""):
 # --------------------------------------------------------------------------- #
 # Figure 4: timeline
 # --------------------------------------------------------------------------- #
-def select_rounds(rounds, limit=4):
-    """Pick up to `limit` rounds, preferring the last repeat; return (rounds, repeat)."""
+def select_rounds(rounds):
+    """Pick every round from the last repeat, or all rounds if repeats are absent."""
     usable = [item for item in rounds if isinstance(item, dict)]
     repeats = [safe_float(item.get("repeat")) for item in usable]
     repeats = [value for value in repeats if value is not None]
@@ -484,7 +483,7 @@ def select_rounds(rounds, limit=4):
     if repeat is not None:
         usable = [item for item in usable if safe_float(item.get("repeat")) == repeat]
     usable.sort(key=lambda item: safe_float(item.get("index")) or 0.0)
-    return usable[:limit], repeat
+    return usable, repeat
 
 
 def round_start_time(round_obj):
@@ -581,9 +580,9 @@ def draw_round(ax, round_obj, gpu_map):
     series = []
     if round_index is not None:
         series = sorted(
-            (gpu, values)
-            for (rid, gpu), values in gpu_map.items()
-            if rid == int(round_index) and values
+            ((gpu, values) for (rid, gpu), values in gpu_map.items()
+             if rid == int(round_index) and values),
+            key=lambda item: (item[0] is None, item[0]),
         )
     if series:
         twin = ax.twinx()
@@ -592,12 +591,12 @@ def draw_round(ax, round_obj, gpu_map):
             ys = [util for _, util in values]
             twin.plot(xs, ys, linewidth=1.0, alpha=0.9, zorder=4,
                       color=GPU_COLORS[position % len(GPU_COLORS)],
-                      label=f"GPU {gpu}")
+                      label=f"GPU {gpu}" if gpu is not None else "GPU unknown")
             span_max = max(span_max, max(xs))
         twin.set_ylim(-3.0, 105.0)
         twin.set_ylabel("GPU util (%)", fontsize=9, color=COLOR_GPU)
         twin.tick_params(axis="y", labelsize=8, colors=COLOR_GPU)
-        if len(series) > 1:
+        if len(series) > 1 or series[0][0] is None:
             twin.legend(fontsize=7, loc="lower right")
     else:
         ax.text(0.995, 0.06, "no GPU samples for this round", transform=ax.transAxes,
@@ -620,11 +619,11 @@ def draw_round(ax, round_obj, gpu_map):
     return span_max if span_max > 0 else None
 
 
-def plot_timeline(rounds_doc, gpu_map, path, limit=4):
+def plot_timeline(rounds_doc, gpu_map, path):
     """Per-request horizontal spans with GPU utilization overlay, shared x axis."""
     rounds = rounds_doc.get("rounds") if isinstance(rounds_doc, dict) else None
     rounds = rounds if isinstance(rounds, list) else []
-    selected, repeat = select_rounds(rounds, limit)
+    selected, repeat = select_rounds(rounds)
     if not selected:
         fig, ax = plt.subplots(figsize=(9.0, 3.4))
         empty_message(ax, "no round records found in rounds.json")

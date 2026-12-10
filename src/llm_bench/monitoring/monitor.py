@@ -1,8 +1,12 @@
 import asyncio
+import logging
 import math
 
 from .models import GPUSample
 from .nvidia import collect_gpu_samples
+
+
+logger = logging.getLogger(__name__)
 
 
 async def monitor_gpu(
@@ -29,12 +33,12 @@ async def monitor_gpu(
         next_start = loop.time() + interval_s
 
         # Collect GPU data without blocking the event loop
-        batch = await asyncio.to_thread(
-            collect_gpu_samples
-        )
-
-        # Store samples from all GPUs
-        samples.extend(batch)
+        try:
+            batch = await asyncio.to_thread(collect_gpu_samples)
+        except Exception as error:
+            logger.warning("GPU sampling failed (%s): %s", type(error).__name__, error)
+        else:
+            samples.extend(batch)
 
         # Wait for the stop signal or the next sampling time
         try:

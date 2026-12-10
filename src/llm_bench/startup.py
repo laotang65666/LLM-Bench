@@ -6,7 +6,12 @@ from time import perf_counter
 
 import httpx
 
-from .client import PROVIDERS, RequestResult, versioned_path
+from .client import (
+    PROVIDERS,
+    RequestResult,
+    model_matches,
+    versioned_path,
+)
 from .environment import (
     EnvironmentSnapshot,
     capture_environment,
@@ -135,20 +140,7 @@ class StartupResult:
 def _model_matches(names: list[str], model: str) -> bool:
     """Compare a configured model name against reported names."""
 
-    target = model.strip()
-
-    for name in names:
-
-        candidate = name.strip()
-
-        if candidate == target:
-            return True
-
-        # Ollama omits the implicit ":latest" tag
-        if candidate.split(":")[0] == target.split(":")[0]:
-            return True
-
-    return False
+    return model_matches(model, names)
 
 
 async def service_ready(

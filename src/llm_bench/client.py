@@ -1,5 +1,7 @@
 import asyncio
 import json
+import math
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from time import perf_counter
@@ -64,8 +66,14 @@ class RequestResult:
         return self.error_type is None
 
 
-def _ms(ns: int | None) -> float | None:
-    return None if ns is None else ns / 1_000_000
+def _ms(ns: object) -> float | None:
+    if not isinstance(ns, (int, float)) or isinstance(ns, bool):
+        return None
+    try:
+        ms = ns / 1_000_000
+    except OverflowError:
+        return None
+    return ms if math.isfinite(ms) and ms >= 0 else None
 
 
 def _token_count(value) -> int | None:
@@ -135,21 +143,69 @@ def _status_detail(error: httpx.HTTPStatusError) -> str:
     return detail
 
 
+def model_matches(model: str, names) -> bool:
+    """
+    Whether a configured model name is among the names a service reports.
+
+    Names are compared after filling in the implicit ``:latest`` tag, so
+    ``qwen2.5`` and ``qwen2.5:latest`` are the same model while ``qwen2.5:7b``
+    and ``qwen2.5:72b`` are not. An untagged request is satisfied by any tag
+    of that model; a tagged request is not.
+    """
+
+    wanted = (model or "").strip()
+
+    if not wanted:
+
+        return False
+
+    wanted_tagged = _tagged(wanted)
+
+    for name in names or ():
+
+        candidate = (name or "").strip()
+
+        if not candidate:
+
+            continue
+
+        if candidate == wanted or _tagged(candidate) == wanted_tagged:
+
+            return True
+
+        if ":" not in wanted and candidate.startswith(f"{wanted}:"):
+
+            return True
+
+    return False
+
+
+def _tagged(name: str) -> str:
+    """Fill in the tag Ollama omits, so comparisons line up."""
+
+    return name if ":" in name else f"{name}:latest"
+
+
 def _now_iso() -> str:
     """Return the current local time with an explicit UTC offset."""
 
     return datetime.now().astimezone().isoformat()
 
 
-def completions_path(base_url: str | None = None) -> str:
-    """
-    Return the chat completions path for a service base URL.
-
-    A base URL that already ends with ``/v1`` keeps its own prefix, so the
-    caller may pass either ``http://host:8000`` or ``http://host:8000/v1``.
-    """
-
-    return versioned_path(base_url, OPENAI_CHAT_PATH)
+async def _utf8_lines(response: httpx.Response) -> AsyncIterator[str]:
+    """Decode complete lines strictly, even when split across byte chunks."""
+    pending = bytearray()
+    async for chunk in response.aiter_bytes():
+        # Both parsers ignore blank lines, including the extra one from CRLF.
+        *lines, tail = chunk.replace(b"\r", b"\n").split(b"\n")
+        for line in lines:
+            pending.extend(line)
+            if pending:
+                yield pending.decode("utf-8")
+                pending.clear()
+        pending.extend(tail)
+    if pending:
+        yield pending.decode("utf-8")
 
 
 @dataclass
@@ -307,6 +363,12 @@ async def run_inference(
     except httpx.RequestError:
         return recorder.failed("network_error")
 
+    except httpx.StreamError as error:
+        return recorder.failed("network_error", str(error)[:200] or type(error).__name__)
+
+    except UnicodeDecodeError as error:
+        return recorder.failed("invalid_response", str(error)[:200])
+
     except json.JSONDecodeError:
         return recorder.failed("invalid_response")
 
@@ -340,10 +402,12 @@ async def _ollama_stream(
         timeout=timeout_s,
     ) as response:
 
+        if not response.is_success:
+            await response.aread()
         response.raise_for_status()
 
         # Read streaming response
-        async for line in response.aiter_lines():
+        async for line in _utf8_lines(response):
 
             if not line.strip():
                 continue
@@ -355,7 +419,7 @@ async def _ollama_stream(
             if not isinstance(chunk, dict):
                 return recorder.failed("invalid_response")
 
-            if "error" in chunk:
+            if chunk.get("error") is not None:
                 return recorder.failed("stream_error")
 
             # Record non-empty text arrival time
@@ -368,15 +432,11 @@ async def _ollama_stream(
                 if not recorder.times:
                     return recorder.failed("empty_response")
 
-                tokens = chunk.get("eval_count")
-
                 return recorder.succeeded(
                     done_reason=chunk.get("done_reason"),
-                    prompt_tokens=chunk.get("prompt_eval_count"),
-                    cached_tokens=chunk.get(
-                        "prompt_eval_cached_count"
-                    ),
-                    output_tokens=tokens,
+                    prompt_tokens=_token_count(chunk.get("prompt_eval_count")),
+                    cached_tokens=_token_count(chunk.get("prompt_eval_cached_count")),
+                    output_tokens=_token_count(chunk.get("eval_count")),
                     server_duration_ms=_ms(
                         chunk.get("total_duration")
                     ),
@@ -438,19 +498,23 @@ async def _openai_stream(
         timeout=timeout_s,
     ) as response:
 
+        if not response.is_success:
+            await response.aread()
         response.raise_for_status()
 
-        async for raw_line in response.aiter_lines():
+        async for raw_line in _utf8_lines(response):
 
             line = raw_line.strip()
 
-            # Skip empty lines and SSE comments such as ": ping"
-            if not line or line.startswith(":"):
+            # Skip SSE comments and fields that do not carry the JSON payload.
+            if not line or line.startswith((":", "event:", "id:", "retry:")):
                 continue
 
             # Strip the SSE data prefix
             if line.startswith("data:"):
                 line = line[len("data:"):].strip()
+                if not line:
+                    continue
 
             # Terminal marker of the stream
             if line == "[DONE]":
@@ -464,7 +528,7 @@ async def _openai_stream(
             if not isinstance(chunk, dict):
                 return recorder.failed("invalid_response")
 
-            if "error" in chunk:
+            if chunk.get("error") is not None:
                 return recorder.failed("stream_error")
 
             # Accumulate usage reported by the server

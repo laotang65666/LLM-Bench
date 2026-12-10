@@ -235,6 +235,9 @@ import { wireTheme, wireReadouts } from "/static/ef/fx.js";
 
 const $ = (id) => document.getElementById(id);
 let selected = null;
+let activeRunId = null;
+let detailRequest = 0;
+let detailPendingFor = null;
 let charts = {};
 let summaryFor = null;
 const picked = new Set();
@@ -280,8 +283,8 @@ function buildConfig() {
     model: $("model").value.trim(),
     prompt: $("prompt").value,
     provider: $("provider").value,
-    deployment: $("deployment").value.trim() || "local",
   };
+  if (kind !== "campaign") common.deployment = $("deployment").value.trim() || "local";
   common.max_tokens = parseInt($("max_tokens").value, 10);
   common.temperature = parseFloat($("temperature").value);
   const parallel = $("server_parallel").value.trim();
@@ -365,7 +368,24 @@ const STATE = {
 
 function stateTag(status) {
   const [label, cls] = STATE[status] || [status, ""];
-  return `<span class="ef-state ${cls}">${label}</span>`;
+  return `<span class="ef-state ${cls}">${esc(label)}</span>`;
+}
+
+function isActive(run) {
+  return run.status === "queued" || run.status === "running";
+}
+
+function selectRun(id) {
+  if (id === selected) return;
+  selected = id;
+  detailRequest++;
+  detailPendingFor = null;
+  $("detail").hidden = true;
+  $("detail-title").textContent = "";
+  $("detail-progress").textContent = "";
+  $("detail-meta").textContent = "";
+  $("export").disabled = true;
+  clearDetailSummary();
 }
 
 async function submit() {
@@ -381,10 +401,8 @@ async function submit() {
         config: buildConfig(),
       }),
     });
-    selected = run.id;
-    summaryFor = null;
-    await refreshRuns();
-    await refreshDetail();
+    selectRun(run.id);
+    await Promise.all([refreshRuns(), refreshDetail()]);
   } catch (error) {
     notice("提交失败：" + error.message);
   } finally {
@@ -393,9 +411,10 @@ async function submit() {
 }
 
 async function stop() {
-  if (!selected) return;
+  const id = activeRunId;
+  if (!id) return;
   try {
-    await api(`/runs/${selected}/stop`, { method: "POST" });
+    await api(`/runs/${id}/stop`, { method: "POST" });
     notice("已请求停止，当前轮跑完后结束。");
   } catch (error) {
     notice("停止失败：" + error.message);
@@ -404,12 +423,19 @@ async function stop() {
 
 async function refreshRuns() {
   const runs = await api("/runs");
+  const activeRuns = runs.filter(isActive);
+  activeRunId = activeRuns[0]?.id ?? null;
+  $("stop").disabled = activeRunId === null;
+  if (!selected && runs.length) {
+    selectRun(runs[0].id);
+    refreshDetail().catch(() => {});
+  }
   const list = $("runs");
   list.innerHTML = "";
   $("runs-empty").hidden = runs.length > 0;
   $("runs-count").textContent = `${runs.length} 条`;
   setFig("fig-total", runs.length);
-  setFig("fig-active", runs.filter((r) => r.status === "queued" || r.status === "running").length);
+  setFig("fig-active", activeRuns.length);
 
   for (const run of runs) {
     const li = document.createElement("li");
@@ -432,20 +458,13 @@ async function refreshRuns() {
       pickedCount();
     });
     li.addEventListener("click", async () => {
-      selected = run.id;
-      summaryFor = null;
-      await refreshRuns();
-      await refreshDetail();
+      selectRun(run.id);
+      await Promise.all([refreshRuns(), refreshDetail()]);
     });
     list.appendChild(li);
   }
 
   pickedCount();
-
-  if (!selected && runs.length) {
-    selected = runs[0].id;
-    refreshDetail().catch(() => {});
-  }
 
   // A deep link is applied once, after the first list render
   if (linkedIds && !linkedApplied) {
@@ -616,35 +635,55 @@ function startupLedger(summary) {
     ["首字", fmt(summary.first_token_ms, 1) + " ms"],
     ["加载", fmt(summary.load_ms, 1) + " ms"],
   ];
-  const notes = (summary.notes || []).join("；");
+  const notes = esc((summary.notes || []).join("；"));
   return `<ul class="ef-ledger" style="margin-top:1.25rem">
     ${rows.map(([k, v]) => `<li><span>${k}</span><span class="ef-field">${v}</span></li>`).join("")}
     ${notes ? `<li><span>备注</span><span class="ef-field warn">${notes}</span></li>` : ""}
   </ul>`;
 }
 
+function clearDetailSummary() {
+  summaryFor = null;
+  $("groups").innerHTML = "";
+  $("chart-throughput").parentElement.hidden = true;
+  $("chart-latency").parentElement.hidden = true;
+  setFig("fig-tps", "—");
+  setFig("fig-ttft", "—");
+  setFig("fig-gp", "—");
+  $("fig-gp-note").textContent = "";
+}
+
 async function refreshDetail() {
-  if (!selected) return;
-  const run = await api(`/runs/${selected}`);
-  $("detail").hidden = false;
-  $("detail-title").textContent = `${run.kind} · ${run.name}`;
-  $("detail-progress").textContent = `${run.rounds_done} / ${run.rounds_total}`;
-  $("stop").disabled = !(run.status === "queued" || run.status === "running");
-  $("export").disabled = run.kind === "campaign";
-
-  const folder = run.folder ? run.folder.split(/[\\/]/).pop() : "—";
-  $("detail-meta").innerHTML = `
-    <span class="ef-field warn">${stateTag(run.status)}</span>
-    <span class="ef-field">id ${esc(run.id)}</span>
-    <span class="ef-field">${esc(folder)}</span>
-    <span class="ef-field">${esc(run.base_url)}</span>
-    ${run.error ? `<span class="ef-field warn">${esc(run.error)}</span>` : ""}`;
-
-  if (run.status !== "completed" && run.status !== "cancelled") return;
-  if (summaryFor === run.id) return;
+  const id = selected;
+  if (!id || detailPendingFor === id) return;
+  const request = ++detailRequest;
+  detailPendingFor = id;
+  const isCurrent = () => request === detailRequest && selected === id;
 
   try {
-    const summary = await api(`/runs/${run.id}/summary`);
+    const run = await api(`/runs/${id}`);
+    if (!isCurrent()) return;
+    $("detail").hidden = false;
+    $("detail-title").textContent = `${run.kind} · ${run.name}`;
+    $("detail-progress").textContent = `${run.rounds_done} / ${run.rounds_total}`;
+    $("export").disabled = run.kind === "campaign";
+
+    const folder = run.folder ? run.folder.split(/[\\/]/).pop() : "—";
+    $("detail-meta").innerHTML = `
+      <span class="ef-field warn">${stateTag(run.status)}</span>
+      <span class="ef-field">id ${esc(run.id)}</span>
+      <span class="ef-field">${esc(folder)}</span>
+      <span class="ef-field">${esc(run.base_url)}</span>
+      ${run.error ? `<span class="ef-field warn">${esc(run.error)}</span>` : ""}`;
+
+    if (run.status !== "completed" && run.status !== "cancelled") {
+      clearDetailSummary();
+      return;
+    }
+    if (summaryFor === id) return;
+
+    const summary = await api(`/runs/${id}/summary`);
+    if (!isCurrent()) return;
     if (run.kind === "sweep") {
       $("chart-throughput").parentElement.hidden = false;
       $("chart-latency").parentElement.hidden = false;
@@ -681,9 +720,15 @@ async function refreshDetail() {
           ? "驻留状态未知"
           : (summary.cold ? "冷启动" : "模型已驻留");
     }
-    summaryFor = run.id;
+    summaryFor = id;
   } catch (error) {
-    $("groups").innerHTML = `<p class="ef-notice" data-flag="读取失败">${error.message}</p>`;
+    if (isCurrent()) {
+      clearDetailSummary();
+      $("groups").innerHTML = `<p class="ef-notice" data-flag="读取失败">${esc(error.message)}</p>`;
+      $("detail").hidden = false;
+    }
+  } finally {
+    if (request === detailRequest) detailPendingFor = null;
   }
 }
 
@@ -730,7 +775,7 @@ async function runCompare() {
       `<tbody>${rows}</tbody></table>${notes}`;
     $("compare-note").textContent = `${data.runs.length} 个任务`;
   } catch (error) {
-    $("compare-body").innerHTML = `<p class="ef-notice" data-flag="对比失败">${error.message}</p>`;
+    $("compare-body").innerHTML = `<p class="ef-notice" data-flag="对比失败">${esc(error.message)}</p>`;
     $("compare-note").textContent = "";
   }
 }

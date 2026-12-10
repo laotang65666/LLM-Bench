@@ -17,6 +17,9 @@ class ConfigError(ValueError):
     """A configuration file exists but does not describe a valid run."""
 
 
+_NESTED_BLOCKS = {"service", "workload", "run", "monitor", "startup"}
+
+
 def _load_yaml(path: Path) -> dict:
     """Read the file, with a clear message when PyYAML is missing."""
 
@@ -103,7 +106,7 @@ def _slo(data) -> SloTargets | None:
         raise ConfigError(f"slo is invalid: {error}") from None
 
 
-def _flatten(data: dict) -> dict:
+def _flatten(data: dict, *, include_startup: bool = False) -> tuple[dict, str | None]:
     """
     Merge the documented nesting into one flat mapping.
 
@@ -111,80 +114,65 @@ def _flatten(data: dict) -> dict:
     value inside ``service`` or ``run``.
     """
 
+    for key in sorted(_NESTED_BLOCKS):
+        if key in data and not isinstance(data[key], dict):
+            raise ConfigError(f"{key} must be a mapping")
+
     flat = {}
 
-    service = data.get("service") or {}
+    service = data.get("service", {})
+    for key in ("provider", "model", "deployment", "server_parallel"):
+        if key in service:
+            flat[key] = service[key]
 
-    if isinstance(service, dict):
+    workload = data.get("workload", {})
+    if "prompt" in workload:
+        flat["prompt"] = workload["prompt"]
+    elif "prompts" in workload:
+        prompt = _first(workload["prompts"])
+        if prompt is not None:
+            flat["prompt"] = prompt
 
-        for key in ("provider", "model", "deployment"):
-            if key in service:
-                flat[key] = service[key]
+    if "max_tokens" in workload:
+        flat["max_tokens"] = workload["max_tokens"]
+    elif "max_output_tokens" in workload:
+        tokens = _first(workload["max_output_tokens"])
+        if tokens is not None:
+            flat["max_tokens"] = tokens
 
-        if "server_parallel" in service:
-            flat["server_parallel"] = service["server_parallel"]
+    if "temperature" in workload:
+        flat["temperature"] = workload["temperature"]
 
-    workload = data.get("workload") or {}
+    run = data.get("run", {})
+    for key in (
+        "concurrency",
+        "repeats",
+        "requests_per_round",
+        "warmup_per_round",
+        "timeout_s",
+        "rotate",
+    ):
+        if key in run:
+            flat[key] = run[key]
 
-    if isinstance(workload, dict):
+    monitor = data.get("monitor", {})
+    if "gpu_interval_s" in monitor:
+        flat["gpu_interval_s"] = monitor["gpu_interval_s"]
+    elif "interval_ms" in monitor:
+        flat["gpu_interval_s"] = float(monitor["interval_ms"]) / 1000
 
-        if "prompt" in workload:
-            flat["prompt"] = workload["prompt"]
-
-        elif "prompts" in workload:
-
-            prompt = _first(workload["prompts"])
-
-            if prompt is not None:
-                flat["prompt"] = prompt
-
-        if "max_tokens" in workload:
-            flat["max_tokens"] = workload["max_tokens"]
-
-        elif "max_output_tokens" in workload:
-
-            tokens = _first(workload["max_output_tokens"])
-
-            if tokens is not None:
-                flat["max_tokens"] = tokens
-
-        if "temperature" in workload:
-            flat["temperature"] = workload["temperature"]
-
-    run = data.get("run") or {}
-
-    if isinstance(run, dict):
-
-        for key in (
-            "concurrency",
-            "repeats",
-            "requests_per_round",
-            "warmup_per_round",
-            "timeout_s",
-            "rotate",
-        ):
-            if key in run:
-                flat[key] = run[key]
-
-    monitor = data.get("monitor") or {}
-
-    if isinstance(monitor, dict):
-
-        if "gpu_interval_s" in monitor:
-            flat["gpu_interval_s"] = monitor["gpu_interval_s"]
-
-        elif "interval_ms" in monitor:
-            flat["gpu_interval_s"] = float(monitor["interval_ms"]) / 1000
+    if include_startup:
+        flat.update(data.get("startup", {}))
 
     # Top level wins over the nested blocks
     for key, value in data.items():
 
-        if key in {"service", "workload", "run", "monitor", "slo", "startup"}:
+        if key in _NESTED_BLOCKS or key in {"base_url", "slo"}:
             continue
 
         flat[key] = value
 
-    return flat
+    return flat, data.get("base_url", service.get("base_url"))
 
 
 def load_matrix_config(path: Path) -> tuple[MatrixConfig, str | None]:
@@ -200,23 +188,7 @@ def load_matrix_config(path: Path) -> tuple[MatrixConfig, str | None]:
 
     data = _load_yaml(path)
 
-    flat = _flatten(data)
-
-    base_url = None
-
-    service = data.get("service")
-
-    if isinstance(service, dict):
-
-        base_url = service.get("base_url")
-
-    if base_url is None:
-
-        base_url = flat.pop("base_url", None)
-
-    else:
-
-        flat.pop("base_url", None)
+    flat, base_url = _flatten(data)
 
     slo = _slo(flat.pop("slo", data.get("slo")))
 
@@ -266,25 +238,7 @@ def load_startup_config(path: Path) -> tuple[StartupConfig, str | None]:
 
     data = _load_yaml(path)
 
-    flat = _flatten(data)
-
-    base_url = flat.pop("base_url", None)
-
-    service = data.get("service")
-
-    if isinstance(service, dict) and service.get("base_url"):
-
-        base_url = service["base_url"]
-
-    flat.pop("startup", None)
-
-    workflow = data.get("startup") or {}
-
-    if isinstance(workflow, dict):
-
-        for key, value in workflow.items():
-
-            flat[key] = value
+    flat, base_url = _flatten(data, include_startup=True)
 
     known = {
         "model",
