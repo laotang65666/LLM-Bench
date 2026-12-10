@@ -11,7 +11,8 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .campaign import CampaignConfig, run_campaign
+from .campaign import CampaignConfig, CampaignEntry, run_campaign
+from .client import model_matches
 from .compare import (
     concurrency_levels,
     describe_differences,
@@ -23,7 +24,7 @@ from .matrix import MatrixConfig, plan_rounds, run_matrix
 from .environment import probe_service
 from .report import render_report
 from .startup import StartupConfig, measure_startup
-from .storage import save_matrix, save_startup
+from .storage import create_experiment_dir, save_startup
 from .store import RunStore
 
 
@@ -96,6 +97,8 @@ def create_app(
 
     store = RunStore(db_path or results_dir / "runs.db")
 
+    store.fail_stale("服务重启中断")
+
     app = FastAPI(title="LLM-Bench API", version="0.1.0")
 
     static_dir = Path(__file__).resolve().parent / "static"
@@ -105,6 +108,10 @@ def create_app(
     app.state.results_dir = results_dir
 
     app.state.jobs: dict[str, asyncio.Event] = {}
+
+    app.state.tasks: dict[str, asyncio.Task] = {}
+
+    app.state.create_lock = asyncio.Lock()
 
     app.state.client_factory = client_factory
 
@@ -127,13 +134,47 @@ def create_app(
         stop: asyncio.Event,
     ) -> None:
 
-        store.update(
-            run_id,
-            status="running",
-            started_at=_now(),
-        )
+        terminal_written = False
+
+        campaign_parent: Path | None = None
+
+        campaign_entries: list[CampaignEntry] = []
+
+        sweep_folder: Path | None = None
+
+        def record_partial(parent_cancelled: bool) -> Path | None:
+            """Persist any finished campaign entries or partial sweep folder."""
+
+            if kind == "campaign":
+
+                if campaign_entries:
+
+                    _register_campaign_entries(
+                        store,
+                        config,
+                        campaign_entries,
+                        parent_cancelled=parent_cancelled,
+                    )
+
+                return campaign_parent
+
+            if (
+                kind == "sweep"
+                and sweep_folder is not None
+                and (sweep_folder / "summary.json").is_file()
+            ):
+
+                return sweep_folder
+
+            return None
 
         try:
+
+            store.update(
+                run_id,
+                status="running",
+                started_at=_now(),
+            )
 
             def report(done, total):
 
@@ -145,41 +186,36 @@ def create_app(
 
             if kind == "campaign":
 
+                def on_campaign_start(path: Path) -> None:
+
+                    nonlocal campaign_parent
+
+                    campaign_parent = path
+
+                def on_campaign_entry(entry: CampaignEntry) -> None:
+
+                    campaign_entries.append(entry)
+
                 campaign = await run_campaign(
                     make_client,
                     config,
                     root=results_dir,
                     progress=report,
                     stop=stop,
+                    on_start=on_campaign_start,
+                    on_entry=on_campaign_entry,
                 )
 
                 folder = campaign.parent
 
                 cancelled = campaign.cancelled
 
-                # Each target is a real sweep: index it so the comparison,
-                # the summary and the report all work on it directly.
-                for entry in campaign.entries:
-
-                    child = store.create(
-                        kind="sweep",
-                        name=entry.result.config.name,
-                        config=asdict_config(
-                            campaign.config.matrix_config(entry.target)
-                        ),
-                        base_url=entry.target.base_url,
-                        rounds_total=len(entry.result.rounds),
-                    )
-
-                    store.update(
-                        child,
-                        status="completed",
-                        started_at=entry.result.started_at,
-                        ended_at=entry.result.ended_at,
-                        rounds_done=len(entry.result.rounds),
-                        rounds_total=len(entry.result.rounds),
-                        folder=str(entry.folder),
-                    )
+                _register_campaign_entries(
+                    store,
+                    config,
+                    campaign.entries,
+                    parent_cancelled=cancelled,
+                )
 
             else:
 
@@ -187,14 +223,20 @@ def create_app(
 
                     if kind == "sweep":
 
-                        result = await run_matrix(
+                        sweep_folder = create_experiment_dir(
+                            results_dir,
+                            prefix="sweep_",
+                        )
+
+                        await run_matrix(
                             client,
                             config,
                             progress=report,
                             stop=stop,
+                            folder=sweep_folder,
                         )
 
-                        folder = save_matrix(result, results_dir)
+                        folder = sweep_folder
 
                     else:
 
@@ -204,27 +246,57 @@ def create_app(
 
                 cancelled = stop.is_set()
 
+            store.update(
+                run_id,
+                status="cancelled" if cancelled else "completed",
+                folder=str(folder),
+                ended_at=_now(),
+            )
+
+            terminal_written = True
+
+        except asyncio.CancelledError:
+
+            partial_folder = record_partial(parent_cancelled=True)
+
+            store.update(
+                run_id,
+                status="cancelled",
+                folder=str(partial_folder) if partial_folder else None,
+                ended_at=_now(),
+                error="任务被取消",
+            )
+
+            terminal_written = True
+
+            raise
+
         except Exception as error:  # noqa: BLE001 - reported to the caller
+
+            partial_folder = record_partial(parent_cancelled=stop.is_set())
 
             store.update(
                 run_id,
                 status="failed",
+                folder=str(partial_folder) if partial_folder else None,
                 ended_at=_now(),
                 error=f"{type(error).__name__}: {error}",
             )
 
+            terminal_written = True
+
+        finally:
+
             app.state.jobs.pop(run_id, None)
 
-            return
+            if not terminal_written:
 
-        store.update(
-            run_id,
-            status="cancelled" if cancelled else "completed",
-            folder=str(folder),
-            ended_at=_now(),
-        )
-
-        app.state.jobs.pop(run_id, None)
+                store.update(
+                    run_id,
+                    status="failed",
+                    ended_at=_now(),
+                    error="任务异常中止",
+                )
 
     if static_dir.is_dir():
 
@@ -244,94 +316,104 @@ def create_app(
     async def create_run(payload: RunRequest) -> dict:
         """Create a run and start it immediately."""
 
-        if store.active() is not None:
+        async with app.state.create_lock:
 
-            raise HTTPException(
-                status_code=409,
-                detail="another run is active; wait for it or stop it",
-            )
+            if store.active() is not None:
 
-        try:
-
-            config = build_config(payload.kind, payload.config)
-
-        except (TypeError, ValueError) as error:
-
-            raise HTTPException(
-                status_code=422,
-                detail=f"invalid configuration: {error}",
-            ) from None
-
-        provider = getattr(config, "provider", "ollama")
-
-        base_url = payload.base_url or DEFAULT_URLS.get(provider, "")
-
-        if not base_url and payload.kind != "campaign":
-
-            raise HTTPException(
-                status_code=422,
-                detail="base_url is required for this provider",
-            )
-
-        if payload.probe:
-
-            if payload.kind == "campaign":
-
-                targets = [
-                    (target.base_url, target.deployment)
-                    for target in config.targets
-                ]
-
-            else:
-
-                # One target: the label would only add noise to the message
-                targets = [(base_url, "")]
-
-            for url, label in targets:
-
-                problem = await target_problem(
-                    make_client,
-                    provider,
-                    url,
-                    config.model,
+                raise HTTPException(
+                    status_code=409,
+                    detail="another run is active; wait for it or stop it",
                 )
 
-                if problem:
+            try:
 
-                    raise HTTPException(
-                        status_code=422,
-                        detail=(
-                            f"{label}: {problem}" if label else problem
-                        ),
+                config = build_config(payload.kind, payload.config)
+
+            except (TypeError, ValueError) as error:
+
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"invalid configuration: {error}",
+                ) from None
+
+            provider = getattr(config, "provider", "ollama")
+
+            base_url = payload.base_url or DEFAULT_URLS.get(provider, "")
+
+            if not base_url and payload.kind != "campaign":
+
+                raise HTTPException(
+                    status_code=422,
+                    detail="base_url is required for this provider",
+                )
+
+            if payload.probe:
+
+                if payload.kind == "campaign":
+
+                    targets = [
+                        (target.base_url, target.deployment)
+                        for target in config.targets
+                    ]
+
+                else:
+
+                    # One target: the label would only add noise to the message
+                    targets = [(base_url, "")]
+
+                for url, label in targets:
+
+                    problem = await target_problem(
+                        make_client,
+                        provider,
+                        url,
+                        config.model,
                     )
 
-        run_id = store.create(
-            kind=payload.kind,
-            name=(
-                payload.name
-                or getattr(config, "name", None)
-                or getattr(config, "model", "run")
-            ),
-            config=asdict_config(config),
-            base_url=base_url,
-            rounds_total=rounds_for(payload.kind, config),
-        )
+                    if problem:
 
-        stop = asyncio.Event()
+                        raise HTTPException(
+                            status_code=422,
+                            detail=(
+                                f"{label}: {problem}" if label else problem
+                            ),
+                        )
 
-        app.state.jobs[run_id] = stop
+            run_id = store.create(
+                kind=payload.kind,
+                name=(
+                    payload.name
+                    or getattr(config, "name", None)
+                    or getattr(config, "model", "run")
+                ),
+                config=asdict_config(config),
+                base_url=base_url,
+                rounds_total=rounds_for(payload.kind, config),
+            )
 
-        asyncio.create_task(
-            execute(run_id, payload.kind, config, base_url, stop)
-        )
+            stop = asyncio.Event()
 
-        return store.get(run_id)
+            app.state.jobs[run_id] = stop
+
+            task = asyncio.create_task(
+                execute(run_id, payload.kind, config, base_url, stop)
+            )
+
+            app.state.tasks[run_id] = task
+
+            task.add_done_callback(
+                lambda _task, rid=run_id: app.state.tasks.pop(rid, None)
+            )
+
+            return store.get(run_id)
 
     @app.get("/runs")
     async def list_runs(limit: int = 50) -> list[dict]:
         """Recent runs, newest first."""
 
-        return store.recent(limit)
+        clamped = max(1, min(limit, 500))
+
+        return store.recent(clamped)
 
     @app.get("/runs/{run_id}")
     async def get_run(run_id: str) -> dict:
@@ -658,9 +740,7 @@ async def target_problem(
         return f"{base_url} 上没有任何模型"
 
     # Ollama omits the implicit ":latest" tag, so compare the bare names
-    wanted = model.split(":")[0]
-
-    if any(wanted in name for name in names):
+    if model_matches(model, names):
 
         return None
 
@@ -694,3 +774,41 @@ def asdict_config(config) -> dict:
     """JSON-compatible configuration, nested objectives included."""
 
     return asdict(config)
+
+
+def _register_campaign_entries(
+    store: RunStore,
+    config: CampaignConfig,
+    entries: list[CampaignEntry],
+    *,
+    parent_cancelled: bool,
+) -> None:
+    """Index finished campaign targets as individual sweep runs."""
+
+    for entry in entries:
+
+        matrix_config = config.matrix_config(entry.target)
+
+        planned = len(plan_rounds(matrix_config))
+
+        done = len(entry.result.rounds)
+
+        child_cancelled = done < planned or parent_cancelled
+
+        child = store.create(
+            kind="sweep",
+            name=entry.result.config.name,
+            config=asdict_config(matrix_config),
+            base_url=entry.target.base_url,
+            rounds_total=planned,
+        )
+
+        store.update(
+            child,
+            status="cancelled" if child_cancelled else "completed",
+            started_at=entry.result.started_at,
+            ended_at=entry.result.ended_at,
+            rounds_done=done,
+            rounds_total=planned,
+            folder=str(entry.folder),
+        )

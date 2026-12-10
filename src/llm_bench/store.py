@@ -55,6 +55,8 @@ class RunStore:
 
         with self._session() as connection:
 
+            connection.execute("PRAGMA journal_mode=WAL")
+
             connection.executescript(SCHEMA)
 
     @contextmanager
@@ -169,6 +171,21 @@ class RunStore:
             ).fetchone()
 
         return self._to_dict(row) if row else None
+
+    def fail_stale(self, reason: str = "服务重启中断") -> int:
+        """Mark leftover queued or running rows from a prior process as failed."""
+
+        now = _now()
+
+        with self._session() as connection:
+
+            cursor = connection.execute(
+                "UPDATE runs SET status = 'failed', ended_at = ?, error = ? "
+                "WHERE status IN ('queued', 'running')",
+                (now, reason),
+            )
+
+            return cursor.rowcount
 
     @staticmethod
     def _to_dict(row: sqlite3.Row) -> dict:

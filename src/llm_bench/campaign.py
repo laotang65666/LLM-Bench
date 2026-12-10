@@ -13,8 +13,13 @@ from pathlib import Path
 
 from .aggregate import SloTargets
 from .client import PROVIDERS
-from .matrix import MatrixConfig, MatrixResult, run_matrix
-from .storage import create_experiment_dir, save_json, save_matrix
+from .matrix import (
+    MatrixConfig,
+    MatrixResult,
+    _atomic_write_json,
+    run_matrix,
+)
+from .storage import create_experiment_dir
 
 
 def _now() -> str:
@@ -195,7 +200,7 @@ def _write_manifest(
 ) -> None:
     """Keep the manifest current so a partial campaign is still readable."""
 
-    save_json(
+    _atomic_write_json(
         parent / "campaign.json",
         {
             "name": config.name,
@@ -227,8 +232,6 @@ def _write_manifest(
             "finished": finished,
             "targets": [_entry_data(entry) for entry in entries],
         },
-        # The manifest is rewritten after every target on purpose
-        overwrite=True,
     )
 
 
@@ -239,6 +242,8 @@ async def run_campaign(
     root: Path = Path("results"),
     progress=None,
     stop: asyncio.Event | None = None,
+    on_start=None,
+    on_entry=None,
 ) -> CampaignResult:
     """
     Run the same sweep against every target, one after another.
@@ -250,12 +255,20 @@ async def run_campaign(
         progress: Called as ``progress(done, total)`` after every round.
         stop: When set, the current round finishes, the sweep is saved and no
             further round or target is started.
+        on_start: Optional callback called with the campaign parent directory
+            as soon as it is created.
+        on_entry: Optional callback called with each ``CampaignEntry`` as soon
+            as that target finishes.
 
     Returns:
         The campaign result, including a folder holding one sweep per target.
     """
 
     parent = create_experiment_dir(root, prefix="campaign_")
+
+    if on_start is not None:
+
+        on_start(parent)
 
     started_at = _now()
 
@@ -295,6 +308,8 @@ async def run_campaign(
 
                 progress(done, total)
 
+        target_folder = create_experiment_dir(parent, prefix="sweep_")
+
         async with make_client(target.base_url) as client:
 
             result = await run_matrix(
@@ -302,17 +317,20 @@ async def run_campaign(
                 matrix_config,
                 progress=report,
                 stop=stop,
+                folder=target_folder,
             )
 
-        folder = save_matrix(result, parent)
-
-        entries.append(
-            CampaignEntry(
-                target=target,
-                folder=folder,
-                result=result,
-            )
+        entry = CampaignEntry(
+            target=target,
+            folder=target_folder,
+            result=result,
         )
+
+        entries.append(entry)
+
+        if on_entry is not None:
+
+            on_entry(entry)
 
         _write_manifest(
             parent,

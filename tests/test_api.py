@@ -1,5 +1,8 @@
 import asyncio
 import json
+import sqlite3
+import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -870,3 +873,611 @@ def test_unreachable_service_is_refused(tmp_path):
     assert response.status_code == 422
 
     assert "没有应答" in response.json()["detail"]
+
+
+def test_concurrent_create_only_allows_one_run(tmp_path, monkeypatch):
+    """Two concurrent POST /runs during a slow probe: one 201, one 409."""
+
+    monkeypatch.setattr(
+        "llm_bench.matrix.capture_environment",
+        lambda service=None: None,
+    )
+
+    probe_entered = asyncio.Event()
+    release_probe = asyncio.Event()
+
+    async def slow_probe(client, provider, timeout_s=5.0):
+        probe_entered.set()
+        await release_probe.wait()
+        return {
+            "provider": provider,
+            "reachable": True,
+            "models": [MODEL],
+        }
+
+    monkeypatch.setattr("llm_bench.api.probe_service", slow_probe)
+
+    handler = make_handler(delay=0.1)
+
+    app = create_app(
+        results_dir=tmp_path / "results",
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(handler),
+        ),
+    )
+
+    payload = {
+        "kind": "sweep",
+        "config": sweep_config(),
+        "base_url": "http://stub",
+    }
+
+    async def run():
+
+        first_task = asyncio.create_task(
+            call(app, "POST", "/runs", json=payload)
+        )
+
+        await probe_entered.wait()
+
+        second_task = asyncio.create_task(
+            call(app, "POST", "/runs", json=payload)
+        )
+
+        await asyncio.sleep(0.05)
+
+        release_probe.set()
+
+        first, second = await asyncio.gather(first_task, second_task)
+
+        run_id = first.json()["id"] if first.status_code == 201 else second.json()["id"]
+
+        await wait_for(app, run_id, {"completed"})
+
+        return first.status_code, second.status_code
+
+    codes = asyncio.run(run())
+
+    assert sorted(codes) == [201, 409]
+
+
+def test_failed_probe_leaves_no_placeholder(tmp_path, monkeypatch):
+    """A failing slow probe must not block subsequent submissions."""
+
+    monkeypatch.setattr(
+        "llm_bench.matrix.capture_environment",
+        lambda service=None: None,
+    )
+
+    should_fail = {"flag": True}
+
+    async def flaky_probe(client, provider, timeout_s=5.0):
+        await asyncio.sleep(0.05)
+        if should_fail["flag"]:
+            return {
+                "provider": provider,
+                "reachable": False,
+                "models": [],
+                "models_error": "down",
+            }
+        return {
+            "provider": provider,
+            "reachable": True,
+            "models": [MODEL],
+        }
+
+    monkeypatch.setattr("llm_bench.api.probe_service", flaky_probe)
+
+    app = create_app(
+        results_dir=tmp_path / "results",
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(make_handler()),
+        ),
+    )
+
+    payload = {
+        "kind": "sweep",
+        "config": sweep_config(),
+        "base_url": "http://stub",
+    }
+
+    async def run():
+
+        failed = await call(app, "POST", "/runs", json=payload)
+
+        should_fail["flag"] = False
+
+        succeeded = await call(app, "POST", "/runs", json=payload)
+
+        await wait_for(app, succeeded.json()["id"], {"completed"})
+
+        listing = await call(app, "GET", "/runs")
+
+        return failed.status_code, succeeded.status_code, listing.json()
+
+    failed_code, ok_code, runs = asyncio.run(run())
+
+    assert failed_code == 422
+
+    assert ok_code == 201
+
+    assert len(runs) == 1
+
+
+def test_restart_clears_stale_running_runs(tmp_path, monkeypatch):
+    """Leftover queued/running runs from an old process are failed on startup."""
+
+    monkeypatch.setattr(
+        "llm_bench.matrix.capture_environment",
+        lambda service=None: None,
+    )
+
+    results_dir = tmp_path / "results"
+
+    old_store = RunStore(results_dir / "runs.db")
+
+    stale_running = old_store.create(
+        kind="sweep",
+        name="zombie-running",
+        config=sweep_config(),
+        base_url="http://stub",
+        rounds_total=1,
+    )
+    old_store.update(stale_running, status="running")
+
+    stale_queued = old_store.create(
+        kind="sweep",
+        name="zombie-queued",
+        config=sweep_config(),
+        base_url="http://stub",
+        rounds_total=1,
+    )
+
+    app = create_app(
+        results_dir=results_dir,
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(make_handler()),
+        ),
+    )
+
+    assert app.state.store.active() is None
+
+    for rid in (stale_running, stale_queued):
+        row = app.state.store.get(rid)
+        assert row["status"] == "failed"
+        assert "服务重启中断" in (row["error"] or "")
+        assert row["ended_at"] is not None
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(),
+                "base_url": "http://stub",
+            },
+        )
+
+        assert created.status_code == 201
+
+        return await wait_for(app, created.json()["id"], {"completed"})
+
+    done = asyncio.run(run())
+
+    assert done["status"] == "completed"
+
+    assert app.state.tasks == {}
+
+
+def test_task_cancellation_writes_terminal_state(tmp_path, monkeypatch):
+    """Cancelling the background Task writes cancelled status and clears refs."""
+
+    monkeypatch.setattr(
+        "llm_bench.matrix.capture_environment",
+        lambda service=None: None,
+    )
+
+    app = create_app(
+        results_dir=tmp_path / "results",
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(make_handler(delay=0.2)),
+        ),
+    )
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(repeats=3),
+                "base_url": "http://stub",
+            },
+        )
+
+        run_id = created.json()["id"]
+
+        assert run_id in app.state.tasks
+
+        task = app.state.tasks[run_id]
+
+        await asyncio.sleep(0.05)
+
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        return (await call(app, "GET", f"/runs/{run_id}")).json()
+
+    final = asyncio.run(run())
+
+    assert final["status"] == "cancelled"
+
+    assert final["ended_at"] is not None
+
+    assert app.state.tasks == {}
+
+    assert app.state.jobs == {}
+
+
+def test_failed_sweep_preserves_completed_rounds_on_disk(tmp_path, monkeypatch):
+    """When round 2 fails warmup, round 1 remains on disk and in the run."""
+
+    monkeypatch.setattr(
+        "llm_bench.matrix.capture_environment",
+        lambda service=None: None,
+    )
+
+    gen_calls = {"n": 0}
+
+    def handler(request):
+
+        path = request.url.path
+
+        if path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": MODEL}]})
+
+        if path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": MODEL}]})
+
+        gen_calls["n"] += 1
+
+        # Round 0: 1 warmup + 1 formal = 2 calls succeed.
+        # Round 1: 3rd call (warmup) fails with 500.
+        if gen_calls["n"] >= 3:
+            return httpx.Response(500)
+
+        return httpx.Response(200, stream=Stream(0.0))
+
+    app = create_app(
+        results_dir=tmp_path / "results",
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(handler),
+        ),
+    )
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(repeats=3, warmup_per_round=1),
+                "base_url": "http://stub",
+            },
+        )
+
+        run_id = created.json()["id"]
+
+        done = await wait_for(app, run_id, {"failed"})
+
+        summary = await call(app, "GET", f"/runs/{run_id}/summary")
+
+        return done, summary
+
+    done, summary = asyncio.run(run())
+
+    assert done["status"] == "failed"
+
+    assert done["rounds_done"] == 1
+
+    assert done["folder"]
+
+    folder = Path(done["folder"])
+
+    rounds = json.loads((folder / "rounds.json").read_text(encoding="utf-8"))
+
+    assert len(rounds["rounds"]) == 1
+
+    assert summary.status_code == 200
+
+    assert summary.json()["rounds"] == 1
+
+
+def test_campaign_stop_marks_child_planned_total_and_cancelled(tmp_path, monkeypatch):
+    """Stopping a campaign mid-way sets child rounds_total=planned and status=cancelled."""
+
+    monkeypatch.setattr(
+        "llm_bench.matrix.capture_environment",
+        lambda service=None: None,
+    )
+
+    app = create_app(
+        results_dir=tmp_path / "results",
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(make_handler(delay=0.1)),
+        ),
+    )
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "campaign",
+                "config": {
+                    "name": "matrix",
+                    "model": MODEL,
+                    "prompt": "hello",
+                    "concurrency": (1,),
+                    "repeats": 4,
+                    "requests_per_round": 1,
+                    "warmup_per_round": 0,
+                    "gpu_interval_s": 60.0,
+                    "targets": [
+                        {"deployment": "host", "base_url": "http://a"},
+                        {"deployment": "docker", "base_url": "http://b"},
+                    ],
+                },
+            },
+        )
+
+        run_id = created.json()["id"]
+
+        await asyncio.sleep(0.15)
+
+        await call(app, "POST", f"/runs/{run_id}/stop")
+
+        done = await wait_for(app, run_id, {"cancelled"})
+
+        listing = await call(app, "GET", "/runs")
+
+        return done, listing.json()
+
+    done, runs = asyncio.run(run())
+
+    assert done["status"] == "cancelled"
+
+    children = [r for r in runs if r["kind"] == "sweep"]
+
+    assert len(children) == 1
+
+    child = children[0]
+
+    assert child["rounds_total"] == 4
+
+    assert 0 < child["rounds_done"] < 4
+
+    assert child["status"] == "cancelled"
+
+
+def test_campaign_failure_registers_finished_targets_and_parent(tmp_path, monkeypatch):
+    """If target 2 fails, target 1 is still indexed and parent folder is saved."""
+
+    monkeypatch.setattr(
+        "llm_bench.matrix.capture_environment",
+        lambda service=None: None,
+    )
+
+    def handler(request):
+
+        path = request.url.path
+
+        if path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": MODEL}]})
+
+        if path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": MODEL}]})
+
+        if str(request.url).startswith("http://b"):
+            return httpx.Response(500)
+
+        return httpx.Response(200, stream=Stream(0.0))
+
+    app = create_app(
+        results_dir=tmp_path / "results",
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(handler),
+        ),
+    )
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "campaign",
+                "config": {
+                    "name": "matrix",
+                    "model": MODEL,
+                    "prompt": "hello",
+                    "concurrency": (1,),
+                    "repeats": 1,
+                    "requests_per_round": 1,
+                    "warmup_per_round": 1,
+                    "gpu_interval_s": 60.0,
+                    "targets": [
+                        {"deployment": "host", "base_url": "http://a"},
+                        {"deployment": "broken", "base_url": "http://b"},
+                    ],
+                },
+            },
+        )
+
+        run_id = created.json()["id"]
+
+        done = await wait_for(app, run_id, {"failed"})
+
+        listing = await call(app, "GET", "/runs")
+
+        return done, listing.json()
+
+    done, runs = asyncio.run(run())
+
+    assert done["status"] == "failed"
+
+    assert "Warmup failed" in (done["error"] or "")
+
+    assert done["folder"]
+
+    assert Path(done["folder"]).is_dir()
+
+    children = [r for r in runs if r["kind"] == "sweep"]
+
+    assert len(children) == 1
+
+    assert children[0]["status"] == "completed"
+
+    assert Path(children[0]["folder"]).parent == Path(done["folder"])
+
+
+def test_list_runs_clamps_limit_and_enables_wal(tmp_path, monkeypatch):
+    """GET /runs?limit= clamps to 1..500 and RunStore uses WAL mode."""
+
+    monkeypatch.setattr(
+        "llm_bench.matrix.capture_environment",
+        lambda service=None: None,
+    )
+
+    db_path = tmp_path / "runs.db"
+
+    app = create_app(
+        results_dir=tmp_path / "results",
+        db_path=db_path,
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(make_handler()),
+        ),
+    )
+
+    conn = sqlite3.connect(db_path)
+    try:
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+    finally:
+        conn.close()
+
+    assert mode.lower() == "wal"
+
+    # Insert two completed runs directly so we can test limit clamping
+    for idx in range(2):
+        rid = app.state.store.create(
+            kind="sweep",
+            name=f"run-{idx}",
+            config=sweep_config(),
+            base_url="http://stub",
+            rounds_total=1,
+        )
+        app.state.store.update(rid, status="completed")
+
+    seen_limits = []
+    original_recent = app.state.store.recent
+
+    def spy_recent(limit=50):
+        seen_limits.append(limit)
+        return original_recent(limit)
+
+    monkeypatch.setattr(app.state.store, "recent", spy_recent)
+
+    async def run():
+
+        low_zero = await call(app, "GET", "/runs?limit=0")
+
+        low_neg = await call(app, "GET", "/runs?limit=-10")
+
+        high = await call(app, "GET", "/runs?limit=9999")
+
+        return low_zero.json(), low_neg.json(), high.json()
+
+    r0, rneg, rhigh = asyncio.run(run())
+
+    assert len(r0) == 1
+
+    assert len(rneg) == 1
+
+    assert len(rhigh) == 2
+
+    assert seen_limits == [1, 1, 500]
+
+
+def test_capture_environment_runs_off_event_loop(tmp_path, monkeypatch):
+    """capture_environment runs in a worker thread so the event loop stays responsive."""
+
+    threads = []
+
+    def slow_capture(service=None):
+        threads.append(threading.current_thread())
+        time.sleep(0.15)
+        return None
+
+    monkeypatch.setattr("llm_bench.matrix.capture_environment", slow_capture)
+
+    app = create_app(
+        results_dir=tmp_path / "results",
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(make_handler()),
+        ),
+    )
+
+    async def run():
+
+        main_thread = threading.current_thread()
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(),
+                "base_url": "http://stub",
+            },
+        )
+
+        # Event loop can still answer /runs immediately while capture_environment sleeps
+        t0 = time.monotonic()
+        listing = await call(app, "GET", "/runs")
+        elapsed = time.monotonic() - t0
+
+        await wait_for(app, created.json()["id"], {"completed"})
+
+        return main_thread, listing.status_code, elapsed
+
+    main_thread, status_code, elapsed = asyncio.run(run())
+
+    assert status_code == 200
+
+    assert elapsed < 0.12
+
+    assert threads
+
+    assert all(thread is not main_thread for thread in threads)

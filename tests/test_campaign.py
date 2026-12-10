@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -8,8 +9,10 @@ import pytest
 from llm_bench.campaign import (
     CampaignConfig,
     Target,
+    _write_manifest,
     run_campaign,
 )
+from llm_bench.matrix import MatrixConfig, run_matrix
 
 
 TARGETS = (
@@ -224,3 +227,117 @@ def test_stop_between_targets_keeps_finished_ones(tmp_path):
 
     # The partial run is still readable: manifest plus one sweep folder
     assert result.parent.is_dir()
+
+
+def test_run_matrix_persists_round_before_progress_and_on_failure(tmp_path):
+    """rounds.json is written before progress() fires and survives a later error."""
+
+    sweep_dir = tmp_path / "sweep_demo"
+
+    calls = {"n": 0}
+
+    def flaky_handler(request):
+        path = request.url.path
+        if path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen2.5:7b"}]})
+        if path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": "qwen2.5:7b"}]})
+        calls["n"] += 1
+        # Round 0: warmup + formal (2 calls) succeed.
+        # Round 1: warmup (3rd call) fails with 500.
+        if calls["n"] >= 3:
+            return httpx.Response(500)
+        return httpx.Response(200, stream=Stream())
+
+    seen_on_disk_during_progress = []
+
+    def on_progress(done, total):
+        data = json.loads(
+            (sweep_dir / "rounds.json").read_text(encoding="utf-8")
+        )
+        seen_on_disk_during_progress.append((done, total, len(data["rounds"])))
+
+    config = MatrixConfig(
+        name="incremental",
+        model="qwen2.5:7b",
+        prompt="hello",
+        concurrency=(1,),
+        repeats=2,
+        requests_per_round=1,
+        warmup_per_round=1,
+        gpu_interval_s=60.0,
+    )
+
+    async def main():
+        async with httpx.AsyncClient(
+            base_url="http://stub",
+            transport=httpx.MockTransport(flaky_handler),
+        ) as client:
+            return await run_matrix(
+                client,
+                config,
+                progress=on_progress,
+                folder=sweep_dir,
+            )
+
+    with pytest.raises(RuntimeError, match="Warmup failed"):
+        asyncio.run(main())
+
+    # Round 0 was already flushed to rounds.json before progress(1, 2) ran
+    assert seen_on_disk_during_progress == [(1, 2, 1)]
+
+    final_rounds = json.loads(
+        (sweep_dir / "rounds.json").read_text(encoding="utf-8")
+    )
+
+    assert len(final_rounds["rounds"]) == 1
+
+    assert (sweep_dir / "summary.json").is_file()
+
+    assert (sweep_dir / "gpu.csv").is_file()
+
+    # No temporary files left behind
+    assert not list(sweep_dir.glob("*.tmp"))
+
+
+def test_campaign_manifest_rewrite_is_atomic(tmp_path, monkeypatch):
+    """campaign.json stays complete and valid even if a rewrite fails."""
+
+    config = campaign(
+        concurrency=(1,),
+        repeats=1,
+        requests_per_round=1,
+        warmup_per_round=0,
+    )
+
+    result = run(config, root=tmp_path)
+
+    manifest_path = result.parent / "campaign.json"
+
+    original = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    assert original["finished"] is True
+
+    assert not list(result.parent.glob("*.tmp"))
+
+    # Simulate a crash right at atomic replacement during a subsequent rewrite
+    def failing_replace(src, dst):
+        raise OSError("disk full during replace")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+
+    with pytest.raises(OSError, match="disk full"):
+        _write_manifest(
+            result.parent,
+            config,
+            [],
+            started_at=result.started_at,
+            finished=False,
+        )
+
+    # Prior valid manifest is untouched and temp file is cleaned up
+    after = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    assert after == original
+
+    assert not list(result.parent.glob("*.tmp"))

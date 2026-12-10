@@ -1,7 +1,13 @@
 import asyncio
+import csv
+import io
+import json
 import math
-from dataclasses import dataclass, replace
+import os
+import tempfile
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 
@@ -293,6 +299,7 @@ async def run_matrix(
     *,
     progress=None,
     stop: asyncio.Event | None = None,
+    folder: Path | None = None,
 ) -> MatrixResult:
     """
     Execute every planned round in order.
@@ -306,46 +313,131 @@ async def run_matrix(
             caller can report how far the sweep has got.
         stop: When set, no further round is started. Rounds already finished
             are kept, which is what a cancelled run should return.
+        folder: Optional directory to persist completed rounds incrementally
+            as each round finishes.
     """
 
     started_at = datetime.now().astimezone().isoformat()
 
+    sweep_dir = Path(folder) if folder is not None else None
+
+    if sweep_dir is not None:
+
+        sweep_dir.mkdir(parents=True, exist_ok=True)
+
+        _atomic_write_json(sweep_dir / "config.json", asdict(config))
+
+        _atomic_write_json(
+            sweep_dir / "rounds.json",
+            {
+                "name": config.name,
+                "started_at": started_at,
+                "ended_at": None,
+                "rounds": [],
+            },
+        )
+
     # Record what is deployed and on which machine before any request
-    environment_start = capture_environment(
-        await probe_service(client, config.provider)
+    service_start = await probe_service(client, config.provider)
+
+    environment_start = await asyncio.to_thread(
+        capture_environment,
+        service_start,
     )
+
+    if sweep_dir is not None:
+
+        _write_environment_file(sweep_dir, environment_start, None)
 
     planned = plan_rounds(config)
 
-    results = []
+    results: list[RoundResult] = []
 
-    for round_ in planned:
+    completed_normally = False
 
-        if stop is not None and stop.is_set():
+    try:
 
-            break
+        for round_ in planned:
 
-        results.append(
-            await _run_round(client, config, round_)
+            if stop is not None and stop.is_set():
+
+                break
+
+            results.append(
+                await _run_round(client, config, round_)
+            )
+
+            if sweep_dir is not None:
+
+                _write_matrix_snapshot(
+                    sweep_dir,
+                    config=config,
+                    rounds=results,
+                    started_at=started_at,
+                    ended_at=None,
+                    environment_start=environment_start,
+                    environment_end=None,
+                    include_summary=True,
+                )
+
+            if progress is not None:
+
+                progress(len(results), len(planned))
+
+        # Capture again so a mid-sweep change becomes visible
+        service_end = await probe_service(client, config.provider)
+
+        environment_end = await asyncio.to_thread(
+            capture_environment,
+            service_end,
         )
 
-        if progress is not None:
+        ended_at = datetime.now().astimezone().isoformat()
 
-            progress(len(results), len(planned))
+        if sweep_dir is not None:
 
-    # Capture again so a mid-sweep change becomes visible
-    environment_end = capture_environment(
-        await probe_service(client, config.provider)
-    )
+            _write_matrix_snapshot(
+                sweep_dir,
+                config=config,
+                rounds=results,
+                started_at=started_at,
+                ended_at=ended_at,
+                environment_start=environment_start,
+                environment_end=environment_end,
+                include_summary=True,
+            )
 
-    return MatrixResult(
-        config=config,
-        rounds=results,
-        started_at=started_at,
-        ended_at=datetime.now().astimezone().isoformat(),
-        environment_start=environment_start,
-        environment_end=environment_end,
-    )
+            _write_environment_file(
+                sweep_dir,
+                environment_start,
+                environment_end,
+            )
+
+        completed_normally = True
+
+        return MatrixResult(
+            config=config,
+            rounds=results,
+            started_at=started_at,
+            ended_at=ended_at,
+            environment_start=environment_start,
+            environment_end=environment_end,
+        )
+
+    finally:
+
+        if not completed_normally and sweep_dir is not None:
+
+            _write_matrix_snapshot(
+                sweep_dir,
+                config=config,
+                rounds=results,
+                started_at=started_at,
+                ended_at=datetime.now().astimezone().isoformat(),
+                environment_start=environment_start,
+                environment_end=None,
+                include_summary=bool(results),
+            )
 
 
 async def _run_round(
@@ -453,3 +545,189 @@ def _tag_round(batch: BatchResult, round_index: int) -> BatchResult:
             for result in batch.results
         ],
     )
+
+
+def _atomic_write_text(path: Path, text: str, *, newline: str | None = None) -> None:
+    """Write text to a sibling temporary file and atomically replace target."""
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
+    )
+
+    tmp_path = Path(tmp_name)
+
+    try:
+
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as handle:
+
+            handle.write(text)
+
+            handle.flush()
+
+            os.fsync(handle.fileno())
+
+        os.replace(tmp_path, path)
+
+    except BaseException:
+
+        try:
+
+            tmp_path.unlink(missing_ok=True)
+
+        except OSError:
+
+            pass
+
+        raise
+
+
+def _atomic_write_json(path: Path, data: dict | list) -> None:
+    """Serialize JSON and replace target atomically."""
+
+    text = json.dumps(
+        data,
+        ensure_ascii=False,
+        indent=2,
+        allow_nan=False,
+    )
+
+    _atomic_write_text(path, text + "\n")
+
+
+def _batch_data(batch: BatchResult) -> dict:
+    """Convert a batch result into JSON-compatible data."""
+
+    return {
+        "elapsed_s": batch.elapsed_s,
+        "concurrency": batch.concurrency,
+        "warmup": batch.warmup,
+        "started_at": batch.started_at,
+        "results": [
+            {
+                **asdict(r),
+                "success": r.success,
+            }
+            for r in batch.results
+        ],
+    }
+
+
+def _round_data(round_: RoundResult) -> dict:
+    """Convert one executed round into JSON-compatible data."""
+
+    return {
+        "index": round_.round.index,
+        "repeat": round_.round.repeat,
+        "concurrency": round_.round.concurrency,
+        "started_at": round_.started_at,
+        "ended_at": round_.ended_at,
+        "warmup": (
+            _batch_data(round_.warmup)
+            if round_.warmup
+            else None
+        ),
+        "formal": _batch_data(round_.formal),
+    }
+
+
+def _write_gpu_csv(path: Path, samples: list[GPUSample]) -> None:
+    """Write GPU samples to a sibling temp file and atomically replace."""
+
+    columns = [field.name for field in fields(GPUSample)] + [
+        "memory_usage_pct"
+    ]
+
+    buffer = io.StringIO(newline="")
+
+    writer = csv.DictWriter(buffer, fieldnames=columns)
+
+    writer.writeheader()
+
+    for sample in samples:
+
+        row = asdict(sample)
+
+        row["memory_usage_pct"] = sample.memory_usage_pct
+
+        writer.writerow(row)
+
+    _atomic_write_text(path, buffer.getvalue(), newline="")
+
+
+def _write_environment_file(
+    folder: Path,
+    environment_start: EnvironmentSnapshot | None,
+    environment_end: EnvironmentSnapshot | None,
+) -> None:
+    """Write environment.json atomically."""
+
+    _atomic_write_json(
+        folder / "environment.json",
+        {
+            "started": (
+                asdict(environment_start)
+                if environment_start
+                else None
+            ),
+            "ended": (
+                asdict(environment_end)
+                if environment_end
+                else None
+            ),
+        },
+    )
+
+
+def _write_matrix_snapshot(
+    folder: Path,
+    *,
+    config: MatrixConfig,
+    rounds: list[RoundResult],
+    started_at: str,
+    ended_at: str | None,
+    environment_start: EnvironmentSnapshot | None,
+    environment_end: EnvironmentSnapshot | None,
+    include_summary: bool,
+) -> None:
+    """Flush rounds, GPU samples, and optional summary into a sweep folder."""
+
+    _atomic_write_json(
+        folder / "rounds.json",
+        {
+            "name": config.name,
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "rounds": [_round_data(round_) for round_ in rounds],
+        },
+    )
+
+    _write_gpu_csv(
+        folder / "gpu.csv",
+        [
+            sample
+            for round_ in rounds
+            for sample in round_.gpu_samples
+        ],
+    )
+
+    if include_summary:
+
+        partial = MatrixResult(
+            config=config,
+            rounds=list(rounds),
+            started_at=started_at,
+            ended_at=ended_at or "",
+            environment_start=environment_start,
+            environment_end=environment_end,
+        )
+
+        _atomic_write_json(
+            folder / "summary.json",
+            {
+                "started_at": started_at,
+                "ended_at": ended_at,
+                **asdict(partial.summary),
+            },
+        )
