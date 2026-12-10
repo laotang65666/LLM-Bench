@@ -65,6 +65,8 @@
   }
   .detail-head .ef-field { font-size: 0.82rem; }
   .runs-empty { margin: 1.2rem 0 0; }
+  #compare table.ef-table td.num:nth-child(n+2) { width: 36%; }
+  #compare table.ef-table th { white-space: nowrap; font-size: .78rem; letter-spacing: .02em; }
   .ef-rows > li { position: relative; }
   .ef-rows > li[aria-current="true"]::before {
     content: "";
@@ -172,15 +174,23 @@
 
     <section class="ef-panel" id="records">
       <h2><span class="ef-pair"><span class="ef-eyebrow">Runs</span><span>任务记录</span></span>
-        <span class="ef-field" id="runs-count">0 条</span></h2>
+        <span class="ef-field" id="runs-count">0 条</span>
+        <button class="ef-btn small" id="compare-btn" type="button" disabled>对比所选</button></h2>
       <ul class="ef-rows" id="runs"></ul>
       <p class="ef-field runs-empty" id="runs-empty">还没有任务。左侧填好参数后开始，结果会写进 results/。</p>
     </section>
   </div>
 
+  <section class="ef-panel" id="compare" hidden style="margin-top:1.5rem">
+    <h2><span class="ef-pair"><span class="ef-eyebrow">Compare</span><span>对照</span></span>
+      <span class="ef-field" id="compare-note"></span></h2>
+    <div id="compare-body"></div>
+  </section>
+
   <section class="ef-panel" id="detail" hidden style="margin-top:1.5rem">
     <h2><span class="ef-pair"><span class="ef-eyebrow">Detail</span><span id="detail-title">任务详情</span></span>
-      <span class="ef-field" id="detail-progress">—</span></h2>
+      <span class="ef-field" id="detail-progress">—</span>
+      <button class="ef-btn small" id="export" type="button">导出报告</button></h2>
     <div class="detail-head" id="detail-meta"></div>
     <div class="charts">
       <div>
@@ -343,7 +353,15 @@ async function refreshRuns() {
         <div>${run.name} ${stateTag(run.status)}</div>
         <div class="meta"><span>${run.kind}</span><span>${run.rounds_done} / ${run.rounds_total}</span><span>${when}</span></div>
       </div>
-      <div class="acts"><span class="ef-field">${run.id.slice(0, 8)}</span></div>`;
+      <div class="acts">
+        <label class="ef-field"><input type="checkbox" data-pick="${run.id}"> 对比</label>
+        <span class="ef-field">${run.id.slice(0, 8)}</span>
+      </div>`;
+    const box = li.querySelector("input[data-pick]");
+    box.addEventListener("click", (event) => event.stopPropagation());
+    box.addEventListener("change", () => {
+      $("compare-btn").disabled = pickedIds().length < 2;
+    });
     li.addEventListener("click", async () => {
       selected = run.id;
       summaryFor = null;
@@ -539,6 +557,50 @@ async function refreshDetail() {
   }
 }
 
+function pickedIds() {
+  return [...document.querySelectorAll("input[data-pick]:checked")]
+    .map((box) => box.dataset.pick);
+}
+
+function cellText(cell) {
+  if (cell.tps === undefined) return "未参与";
+  const parts = [
+    cell.tps === null ? "吞吐 —" : "吞吐 " + fmt(cell.tps, 1),
+    cell.ttft === null ? "TTFT —" : "TTFT " + fmt(cell.ttft, 0),
+  ];
+  if (cell.goodput !== null && cell.goodput !== undefined) {
+    parts.push("goodput " + fmt(cell.goodput, 1));
+  }
+  return parts.join(" · ");
+}
+
+async function runCompare() {
+  const ids = pickedIds();
+  if (ids.length < 2) return;
+  $("compare").hidden = false;
+  $("compare-note").textContent = "读取中";
+  try {
+    const data = await api(`/compare?ids=${ids.join(",")}`);
+    const head = data.runs.map((run) => `<th>${run.name}<br>` +
+      `<span class="ef-field">${run.deployment} · ` +
+      `${run.server_parallel ? "并行 " + run.server_parallel : "并行未知"}</span></th>`).join("");
+    const rows = data.rows.map((row) => {
+      const cells = row.cells.map((cell) => `<td class="num">${cellText(cell)}</td>`).join("");
+      return `<tr><td class="num">${row.concurrency}</td>${cells}</tr>`;
+    }).join("");
+    const notes = (data.notes_zh || data.differences).length
+      ? `<ul class="ef-ledger" style="margin-top:1rem">${(data.notes_zh || data.differences).map((note) => `<li><span class="ef-field warn">${note}</span></li>`).join("")}</ul>`
+      : '<p class="ef-field" style="margin-top:1rem">可控字段一致。</p>';
+    $("compare-body").innerHTML = `<table class="ef-table" style="margin-top:.75rem">` +
+      `<thead><tr><th class="num">并发</th>${head}</tr></thead>` +
+      `<tbody>${rows}</tbody></table>${notes}`;
+    $("compare-note").textContent = `${data.runs.length} 个任务`;
+  } catch (error) {
+    $("compare-body").innerHTML = `<p class="ef-notice" data-flag="对比失败">${error.message}</p>`;
+    $("compare-note").textContent = "";
+  }
+}
+
 function syncKind() {
   const startup = $("kind").value === "startup";
   document.querySelectorAll(".sweep-only").forEach((el) => { el.hidden = startup; });
@@ -548,6 +610,10 @@ function syncKind() {
 $("kind").addEventListener("change", syncKind);
 $("submit").addEventListener("click", submit);
 $("stop").addEventListener("click", stop);
+$("export").addEventListener("click", () => {
+  if (selected) window.open(`/runs/${selected}/report`, "_blank");
+});
+$("compare-btn").addEventListener("click", runCompare);
 window.addEventListener("resize", () => {
   Object.values(charts).forEach((chart) => chart && chart.resize());
 });
@@ -559,6 +625,19 @@ new MutationObserver(() => {
 }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
 syncKind();
+
+const linked = new URLSearchParams(location.search).get("compare");
+if (linked) {
+  const wanted = new Set(linked.split(",").map((id) => id.trim()));
+  setTimeout(() => {
+    document.querySelectorAll("input[data-pick]").forEach((box) => {
+      if (wanted.has(box.dataset.pick)) box.checked = true;
+    });
+    $("compare-btn").disabled = pickedIds().length < 2;
+    runCompare().catch(() => {});
+  }, 600);
+}
+
 refreshRuns().catch(() => {});
 setInterval(() => {
   refreshRuns().catch(() => {});

@@ -250,6 +250,8 @@ python -m pip install -e ".[test,api]"
 | `GET /runs/{id}` | 单个任务的状态、进度（`rounds_done` / `rounds_total`）与产物目录 |
 | `POST /runs/{id}/stop` | 请求停止；当前轮跑完才停，已完成的结果保留 |
 | `GET /runs/{id}/summary` | 读回该任务保存的 `summary.json` 或 `startup.json` |
+| `GET /runs/{id}/report` | 导出单文件 HTML 报告，可直接下载、邮件转发 |
+| `GET /compare?ids=a,b` | 把两个以上扫描并排对照，并列出不可直接比较的原因 |
 
 提交示例：
 
@@ -274,6 +276,10 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8123/runs -Body $body -ContentTy
 - 配置非法返回 `422`，错误信息里带字段名。
 - 任务的目录、状态和历史记在 `results/runs.db`（SQLite）；结果文件本身仍是四个 JSON/CSV，可以脱离数据库单独使用。
 - 停止只在轮次边界生效：当前这一轮会跑完，已完成轮次写进 `rounds.json`，状态记为 `cancelled`。
+- 报告是**自包含**的：样式内联、图表是 Python 画的内联 SVG，没有脚本、没有外部字体，断网或作为附件转发都能看。
+- 对照至少两个任务，`/compare` 会给出各并发档位并排的数值，以及"模型/协议/输出上限/温度/每轮请求数/预热次数/提示词/GPU/驱动/服务端并行度"里哪些不一致、哪些根本没记录。所有标签相同时会明确提示：这次比的是重复性，不是部署差异。
+
+在 PowerShell 里发中文请求有个坑：`Invoke-RestMethod -Body $json` 在 PowerShell 5.1 下按 ISO-8859-1 编码字符串体，中文会变成 `?`。要么写成 UTF-8 文件再 `curl.exe --data-binary`，要么用浏览器界面提交。程序一侧按 UTF-8 解析，不会二次破坏。
 
 ### 浏览器界面
 
@@ -281,7 +287,8 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8123/runs -Body $body -ContentTy
 
 - 左侧表单：任务类型（扫描 / 启动测量）、协议、服务地址、模型、提示词、部署标签、服务端并行度、并发档位、重复次数、每轮请求与预热，以及 goodput 的两个目标；
 - 右侧任务表：状态、进度实时刷新，点一行看详情；
-- 详情区：进度条、吞吐与 goodput 曲线、TTFT/TPOT 曲线（对数轴）、逐档位结果表；启动测量则显示冷热状态、就绪、首字与加载耗时。
+- 详情区：进度条、吞吐与 goodput 曲线、TTFT/TPOT 曲线（对数轴）、逐档位结果表；启动测量则显示冷热状态、就绪、首字与加载耗时；右上"导出报告"下载单文件 HTML。
+- 对照：勾选两条以上记录（或直接打开 `/?compare=id1,id2`），下方出现并排表与不可比说明。
 
 页面是单个静态文件，ECharts 已随包附带（`src/llm_bench/static/echarts.min.js`），**不依赖 CDN，离线也能用**。它只调用上面那几个接口，改样式直接改 `index.html`，刷新即见，没有构建步骤。
 

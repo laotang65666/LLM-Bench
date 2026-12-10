@@ -7,11 +7,19 @@ from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .compare import (
+    concurrency_levels,
+    describe_differences,
+    disclosable_differences,
+    format_comparison,
+    load_sweep,
+)
 from .matrix import MatrixConfig, plan_rounds, run_matrix
+from .report import render_report
 from .startup import StartupConfig, measure_startup
 from .storage import save_matrix, save_startup
 from .store import RunStore
@@ -305,7 +313,231 @@ def create_app(
 
         return json.loads(path.read_text(encoding="utf-8"))
 
+    @app.get("/runs/{run_id}/report")
+    async def run_report(run_id: str) -> Response:
+        """One self-contained HTML report, safe to mail or archive."""
+
+        run = store.get(run_id)
+
+        if run is None:
+
+            raise HTTPException(status_code=404, detail="run not found")
+
+        if not run["folder"]:
+
+            raise HTTPException(
+                status_code=409,
+                detail=f"run has no results yet ({run['status']})",
+            )
+
+        folder = Path(run["folder"])
+
+        summary_name = (
+            "summary.json" if run["kind"] == "sweep" else "startup.json"
+        )
+
+        summary_path = folder / summary_name
+
+        if not summary_path.is_file():
+
+            raise HTTPException(
+                status_code=404,
+                detail=f"{summary_name} is missing from {folder.name}",
+            )
+
+        environment = {}
+
+        environment_path = folder / "environment.json"
+
+        if environment_path.is_file():
+
+            environment = json.loads(
+                environment_path.read_text(encoding="utf-8")
+            )
+
+        document = render_report(
+            run=run,
+            summary=json.loads(
+                summary_path.read_text(encoding="utf-8")
+            ),
+            environment=environment,
+        )
+
+        return Response(
+            content=document,
+            media_type="text/html; charset=utf-8",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="report-{run_id}.html"'
+                )
+            },
+        )
+
+    @app.get("/compare")
+    async def compare_runs(ids: str) -> dict:
+        """Line up two or more finished sweeps, disclosing what differs."""
+
+        requested = [
+            part.strip() for part in ids.split(",") if part.strip()
+        ]
+
+        if len(requested) < 2:
+
+            raise HTTPException(
+                status_code=422,
+                detail="compare needs at least two run ids",
+            )
+
+        records = []
+
+        meta = []
+
+        for run_id in requested:
+
+            run = store.get(run_id)
+
+            if run is None:
+
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"run {run_id} not found",
+                )
+
+            if run["kind"] != "sweep":
+
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"run {run_id} is not a sweep",
+                )
+
+            if not run["folder"]:
+
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"run {run_id} has no results yet",
+                )
+
+            try:
+
+                record = load_sweep(Path(run["folder"]))
+
+            except ValueError as error:
+
+                raise HTTPException(
+                    status_code=409,
+                    detail=str(error),
+                ) from None
+
+            records.append(record)
+
+            meta.append({
+                "id": run_id,
+                "name": run["name"],
+                "deployment": record.deployment,
+                "provider": record.provider,
+                "server_parallel": record.server_parallel,
+                "model": record.model,
+                "gpu": record.gpu,
+                "driver": record.driver,
+            })
+
+        rows = []
+
+        for level in concurrency_levels(records):
+
+            cells = []
+
+            for run_id, record in zip(requested, records):
+
+                group = record.group(level)
+
+                if group is None:
+
+                    cells.append({"id": run_id})
+
+                    continue
+
+                goodput = group.get("goodput") or {}
+
+                cells.append({
+                    "id": run_id,
+                    "tps": _metric(group, "output_tokens_per_second"),
+                    "ttft": _metric(group, "ttft_mean_ms"),
+                    "tpot": _metric(group, "tpot_mean_ms"),
+                    "latency": _metric(group, "latency_median_ms"),
+                    "goodput": _metric(goodput, "tokens_per_second"),
+                })
+
+            rows.append({"concurrency": level, "cells": cells})
+
+        return {
+            "runs": meta,
+            "differences": disclosable_differences(records),
+            "notes_zh": _notes_zh(describe_differences(records)),
+            "rows": rows,
+            "text": format_comparison(records),
+        }
+
     return app
+
+
+# Field labels the interface shows; the CLI keeps its own English wording
+FIELD_ZH = {
+    "model": "模型",
+    "provider": "协议",
+    "max_tokens": "输出上限",
+    "temperature": "温度",
+    "requests_per_round": "每轮请求数",
+    "warmup_per_round": "每轮预热次数",
+    "prompt": "提示词",
+    "gpu": "GPU",
+    "driver": "驱动",
+    "server_parallel": "服务端并行度",
+}
+
+
+def _notes_zh(items: list[dict]) -> list[str]:
+    """Render the comparison disclosures for a Chinese speaking reader."""
+
+    notes = []
+
+    for item in items:
+
+        label = FIELD_ZH.get(item["field"], item["field"])
+
+        if item["kind"] == "differs":
+
+            notes.append(f"{label}不一致：{'、'.join(item['values'])}")
+
+        elif item["kind"] == "missing":
+
+            notes.append(
+                f"{label}在 {item['total']} 个任务里有 "
+                f"{item['missing']} 个没有记录"
+            )
+
+        else:
+
+            notes.append(
+                "所有结果使用同一个部署标签，这次对比衡量的是重复性，"
+                "不是部署之间的差异"
+            )
+
+    return notes
+
+
+def _metric(group: dict, name: str):
+    """Read one median out of an aggregated group."""
+
+    metric = group.get(name)
+
+    if not isinstance(metric, dict):
+
+        return None
+
+    value = metric.get("median")
+
+    return value if isinstance(value, (int, float)) else None
 
 
 def _now() -> str:

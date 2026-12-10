@@ -435,3 +435,165 @@ def test_index_page_is_served(app):
     assert script.status_code == 200
 
     assert len(script.content) > 100_000
+
+def test_report_is_self_contained(app, tmp_path):
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(),
+                "base_url": "http://stub",
+            },
+        )
+
+        await wait_for(app, created.json()["id"], {"completed"})
+
+        return await call(
+            app,
+            "GET",
+            f"/runs/{created.json()['id']}/report",
+        )
+
+    response = asyncio.run(run())
+
+    assert response.status_code == 200
+
+    assert "text/html" in response.headers["content-type"]
+
+    assert "attachment" in response.headers["content-disposition"]
+
+    body = response.text
+
+    # No external references: it must open from a mail attachment
+    assert "<script" not in body
+
+    assert 'src="http' not in body
+
+    assert 'href="http' not in body
+
+    # Inline SVG carries the charts
+    assert "<svg" in body
+
+    assert "各并发档位" in body
+
+    assert "测量条件" in body
+
+
+def test_compare_endpoint(app):
+
+    async def run():
+
+        first = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(name="a", deployment="host"),
+                "base_url": "http://stub",
+            },
+        )
+
+        await wait_for(app, first.json()["id"], {"completed"})
+
+        second = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(
+                    name="b",
+                    deployment="docker-bridge",
+                    server_parallel=2,
+                ),
+                "base_url": "http://stub",
+            },
+        )
+
+        await wait_for(app, second.json()["id"], {"completed"})
+
+        ids = f"{first.json()['id']},{second.json()['id']}"
+
+        return await call(app, "GET", f"/compare?ids={ids}")
+
+    response = asyncio.run(run())
+
+    assert response.status_code == 200
+
+    body = response.json()
+
+    assert [run["deployment"] for run in body["runs"]] == [
+        "host",
+        "docker-bridge",
+    ]
+
+    assert body["rows"][0]["concurrency"] == 1
+
+    assert len(body["rows"][0]["cells"]) == 2
+
+    # Differing server parallelism must be called out
+    assert any("server parallelism" in note for note in body["differences"])
+
+
+def test_compare_needs_two_ids(app):
+
+    async def run():
+
+        return await call(app, "GET", "/compare?ids=only-one")
+
+    response = asyncio.run(run())
+
+    assert response.status_code == 422
+
+
+def test_compare_rejects_unknown_id(app):
+
+    async def run():
+
+        return await call(app, "GET", "/compare?ids=nope,nada")
+
+    assert asyncio.run(run()).status_code == 404
+
+
+def test_report_for_startup(app):
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "startup",
+                "config": {
+                    "model": MODEL,
+                    "prompt": "hello",
+                    "poll_interval_s": 0.01,
+                    "ready_timeout_s": 1.0,
+                },
+                "base_url": "http://stub",
+            },
+        )
+
+        await wait_for(app, created.json()["id"], {"completed"})
+
+        return await call(
+            app,
+            "GET",
+            f"/runs/{created.json()['id']}/report",
+        )
+
+    body = asyncio.run(run()).text
+
+    assert "启动测量" in body
+
+    assert "冷启动" in body
+
+    # A startup report carries a ledger, not a concurrency table
+    assert "各并发档位" not in body

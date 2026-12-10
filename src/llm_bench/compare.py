@@ -150,13 +150,13 @@ def _field_value(record: SweepRecord, name: str):
     return getattr(record, name)
 
 
-def disclosable_differences(records: list[SweepRecord]) -> list[str]:
+def describe_differences(records: list[SweepRecord]) -> list[dict]:
     """
-    Describe what makes these sweeps not directly comparable.
+    What makes these sweeps not directly comparable, as data.
 
-    An empty list means every controlled field matched. Differences are
-    reported instead of hidden, because a comparison between unlike setups
-    says nothing about the deployment itself.
+    Each item says which field, whether it differs or is simply unrecorded,
+    and the values seen. Callers render it in their own language; the English
+    sentences below are one rendering, not the only one.
     """
 
     notes = []
@@ -173,14 +173,14 @@ def disclosable_differences(records: list[SweepRecord]) -> list[str]:
             if value is not None
         }
 
-        # A field missing from one sweep is "unknown", not a difference
         if len(reported) > 1:
 
-            shown = ", ".join(
-                sorted(str(value) for value in reported)
-            )
-
-            notes.append(f"{label} differs: {shown}")
+            notes.append({
+                "field": field,
+                "label": label,
+                "kind": "differs",
+                "values": sorted(str(value) for value in reported),
+            })
 
         elif None in values:
 
@@ -189,20 +189,59 @@ def disclosable_differences(records: list[SweepRecord]) -> list[str]:
                 if _field_value(record, field) is None
             )
 
+            notes.append({
+                "field": field,
+                "label": label,
+                "kind": "missing",
+                "missing": missing,
+                "total": len(records),
+            })
+
+    if len({record.deployment for record in records}) == 1:
+
+        notes.append({
+            "field": "deployment",
+            "label": "deployment",
+            "kind": "single-deployment",
+        })
+
+    return notes
+
+
+def disclosable_differences(records: list[SweepRecord]) -> list[str]:
+    """
+    Describe what makes these sweeps not directly comparable.
+
+    An empty list means every controlled field matched. Differences are
+    reported instead of hidden, because a comparison between unlike setups
+    says nothing about the deployment itself.
+    """
+
+    notes = []
+
+    for item in describe_differences(records):
+
+        if item["kind"] == "differs":
+
             notes.append(
-                f"{label} not recorded in {missing} of "
-                f"{len(records)} sweeps"
+                f"{item['label']} differs: "
+                + ", ".join(item["values"])
             )
 
-    deployments = {record.deployment for record in records}
+        elif item["kind"] == "missing":
 
-    if len(deployments) == 1:
+            notes.append(
+                f"{item['label']} not recorded in "
+                f"{item['missing']} of {item['total']} sweeps"
+            )
 
-        notes.append(
-            "all results share one deployment label, so this "
-            "comparison measures repeatability rather than a "
-            "deployment difference"
-        )
+        else:
+
+            notes.append(
+                "all results share one deployment label, so this "
+                "comparison measures repeatability rather than a "
+                "deployment difference"
+            )
 
     return notes
 
