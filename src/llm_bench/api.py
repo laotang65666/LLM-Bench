@@ -7,6 +7,8 @@ from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .matrix import MatrixConfig, plan_rounds, run_matrix
@@ -74,6 +76,8 @@ def create_app(
     store = RunStore(db_path or results_dir / "runs.db")
 
     app = FastAPI(title="LLM-Bench API", version="0.1.0")
+
+    static_dir = Path(__file__).resolve().parent / "static"
 
     app.state.store = store
 
@@ -155,6 +159,20 @@ def create_app(
 
         app.state.jobs.pop(run_id, None)
 
+    if static_dir.is_dir():
+
+        app.mount(
+            "/static",
+            StaticFiles(directory=static_dir),
+            name="static",
+        )
+
+        @app.get("/", include_in_schema=False)
+        async def index() -> FileResponse:
+            """Serve the single page interface."""
+
+            return FileResponse(static_dir / "index.html")
+
     @app.post("/runs", status_code=201)
     async def create_run(payload: RunRequest) -> dict:
         """Create a run and start it immediately."""
@@ -190,7 +208,11 @@ def create_app(
 
         run_id = store.create(
             kind=payload.kind,
-            name=payload.name or getattr(config, "model", "run"),
+            name=(
+                payload.name
+                or getattr(config, "name", None)
+                or getattr(config, "model", "run")
+            ),
             config=asdict_config(config),
             base_url=base_url,
             rounds_total=rounds_for(payload.kind, config),

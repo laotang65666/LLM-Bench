@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM-Bench</title>
+<script src="/static/echarts.min.js"></script>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --line: #e2e5ea;
+    --ink: #1f2430;
+    --muted: #6b7280;
+    --accent: #1f5fa8;
+    --ok: #1f7a4d;
+    --warn: #b5651d;
+    --bad: #b3261e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px;
+    font: 14px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--ink); background: var(--bg);
+  }
+  h1 { font-size: 19px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
+  .sub { color: var(--muted); margin: 0 0 20px; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 18px; align-items: start; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .card + .card { margin-top: 18px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input, select, textarea {
+    width: 100%; padding: 7px 9px; font: inherit;
+    border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink);
+  }
+  textarea { resize: vertical; min-height: 54px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  button {
+    font: inherit; padding: 9px 16px; border-radius: 8px; border: 1px solid var(--accent);
+    background: var(--accent); color: #fff; cursor: pointer;
+  }
+  button.ghost { background: #fff; color: var(--accent); }
+  button:disabled { opacity: .55; cursor: default; }
+  .actions { display: flex; gap: 8px; margin-top: 16px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: #f2f6fb; }
+  tbody tr.sel { background: #eaf2fb; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
+  .s-queued, .s-running { background: #fff3e0; color: var(--warn); }
+  .s-completed { background: #e6f4ec; color: var(--ok); }
+  .s-failed { background: #fdecea; color: var(--bad); }
+  .s-cancelled { background: #eef0f3; color: var(--muted); }
+  .bar { height: 6px; background: #eef0f3; border-radius: 999px; overflow: hidden; margin-top: 8px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+  .chart { height: 240px; }
+  .empty { color: var(--muted); font-size: 13px; padding: 18px 0; }
+  code { background: #f2f4f7; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+
+<h1>LLM-Bench</h1>
+<p class="sub">同一台机器上跑并发扫描或启动测量，结果落到 <code>results/</code>。同一时间只允许一个任务。</p>
+
+<div class="grid">
+  <div>
+    <div class="card">
+      <h2>新建任务</h2>
+
+      <label>任务类型</label>
+      <select id="kind">
+        <option value="sweep">并发扫描 sweep</option>
+        <option value="startup">启动测量 startup</option>
+      </select>
+
+      <div class="row">
+        <div>
+          <label>协议</label>
+          <select id="provider">
+            <option value="ollama">ollama</option>
+            <option value="openai">openai 兼容</option>
+          </select>
+        </div>
+        <div>
+          <label>服务地址</label>
+          <input id="base_url" value="http://127.0.0.1:11434">
+        </div>
+      </div>
+
+      <label>模型</label>
+      <input id="model" value="qwen2.5:7b-instruct-q4_K_M">
+
+      <label>提示词</label>
+      <textarea id="prompt">请用300字左右介绍计算机操作系统的主要功能。</textarea>
+
+      <div class="row">
+        <div>
+          <label>部署标签</label>
+          <input id="deployment" value="host">
+        </div>
+        <div>
+          <label>服务端并行度</label>
+          <input id="server_parallel" type="number" min="1" placeholder="如 1 或 2">
+        </div>
+      </div>
+
+      <div class="row sweep-only">
+        <div>
+          <label>并发档位</label>
+          <input id="concurrency" value="1,2,4">
+        </div>
+        <div>
+          <label>重复次数</label>
+          <input id="repeats" type="number" min="1" value="3">
+        </div>
+      </div>
+
+      <div class="row sweep-only">
+        <div>
+          <label>每轮请求数</label>
+          <input id="requests" type="number" min="1" value="6">
+        </div>
+        <div>
+          <label>每轮预热</label>
+          <input id="warmup" type="number" min="0" value="1">
+        </div>
+      </div>
+
+      <div class="row sweep-only">
+        <div>
+          <label>TTFT 目标 ms</label>
+          <input id="ttft_slo" type="number" min="1" placeholder="如 1000">
+        </div>
+        <div>
+          <label>TPOT 目标 ms</label>
+          <input id="tpot_slo" type="number" min="1" placeholder="如 50">
+        </div>
+      </div>
+
+      <div class="startup-only" hidden>
+        <label>
+          <input id="unload_first" type="checkbox" style="width:auto">
+          先卸载模型（测冷启动）
+        </label>
+      </div>
+
+      <div class="actions">
+        <button id="submit">开始</button>
+        <button id="stop" class="ghost" disabled>停止</button>
+      </div>
+      <p class="hint">两个延迟目标都填才会算 goodput；漏填一个会报错。</p>
+      <p class="hint" id="msg"></p>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <h2>任务</h2>
+      <table>
+        <thead>
+          <tr><th>时间</th><th>类型</th><th>名称</th><th>状态</th><th>进度</th></tr>
+        </thead>
+        <tbody id="runs"></tbody>
+      </table>
+      <div class="empty" id="runs-empty">还没有任务。</div>
+    </div>
+
+    <div class="card" id="detail-card" hidden>
+      <h2 id="detail-title">任务详情</h2>
+      <div id="detail-meta"></div>
+      <div class="bar"><i id="detail-bar"></i></div>
+      <div class="charts">
+        <div class="chart" id="chart-throughput"></div>
+        <div class="chart" id="chart-latency"></div>
+      </div>
+      <div id="groups"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let selected = null;
+let charts = {};
+let summaryLoaded = null;
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const text = await response.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch (_) { body = text; }
+  if (!response.ok) {
+    const detail = body && body.detail ? body.detail : response.status;
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return body;
+}
+
+function levels(text) {
+  return text.split(",").map((part) => parseInt(part.trim(), 10)).filter((n) => !Number.isNaN(n));
+}
+
+function buildConfig() {
+  const kind = $("kind").value;
+  const provider = $("provider").value;
+  const common = {
+    model: $("model").value.trim(),
+    prompt: $("prompt").value,
+    provider,
+    deployment: $("deployment").value.trim() || "local",
+  };
+  const parallel = $("server_parallel").value.trim();
+  if (parallel) common.server_parallel = parseInt(parallel, 10);
+
+  if (kind === "startup") {
+    common.unload_first = $("unload_first").checked;
+    return common;
+  }
+
+  common.name = "ui-" + new Date().toISOString().slice(11, 19);
+  common.concurrency = levels($("concurrency").value);
+  common.repeats = parseInt($("repeats").value, 10);
+  common.requests_per_round = parseInt($("requests").value, 10);
+  common.warmup_per_round = parseInt($("warmup").value, 10);
+
+  const ttft = $("ttft_slo").value.trim();
+  const tpot = $("tpot_slo").value.trim();
+  if (ttft || tpot) {
+    if (!ttft || !tpot) throw new Error("goodput 需要同时填 TTFT 与 TPOT 目标");
+    common.slo = { ttft_ms: parseFloat(ttft), tpot_ms: parseFloat(tpot) };
+  }
+  return common;
+}
+
+async function submit() {
+  $("msg").textContent = "";
+  $("submit").disabled = true;
+  try {
+    const payload = {
+      kind: $("kind").value,
+      base_url: $("base_url").value.trim(),
+      config: buildConfig(),
+    };
+    const run = await api("/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    selected = run.id;
+    summaryLoaded = null;
+    await refreshRuns();
+    await refreshDetail();
+  } catch (error) {
+    $("msg").textContent = "提交失败：" + error.message;
+  } finally {
+    $("submit").disabled = false;
+  }
+}
+
+async function stop() {
+  if (!selected) return;
+  try {
+    await api(`/runs/${selected}/stop`, { method: "POST" });
+    $("msg").textContent = "已请求停止，当前轮跑完后结束。";
+  } catch (error) {
+    $("msg").textContent = "停止失败：" + error.message;
+  }
+}
+
+async function refreshRuns() {
+  const runs = await api("/runs");
+  const body = $("runs");
+  body.innerHTML = "";
+  $("runs-empty").hidden = runs.length > 0;
+  for (const run of runs) {
+    const tr = document.createElement("tr");
+    if (run.id === selected) tr.className = "sel";
+    tr.innerHTML = `
+      <td>${(run.created_at || "").slice(11, 19)}</td>
+      <td>${run.kind}</td>
+      <td>${run.name}</td>
+      <td><span class="pill s-${run.status}">${run.status}</span></td>
+      <td>${run.rounds_done}/${run.rounds_total}</td>`;
+    tr.onclick = async () => {
+      selected = run.id;
+      summaryLoaded = null;
+      await refreshRuns();
+      await refreshDetail();
+    };
+    body.appendChild(tr);
+  }
+
+  // Open on the newest run so charts appear without a click
+  if (!selected && runs.length) {
+    selected = runs[0].id;
+    refreshDetail().catch(() => {});
+  }
+}
+
+function fmt(value, digits) {
+  return value === null || value === undefined ? "—" : Number(value).toFixed(digits);
+}
+
+function renderGroups(groups) {
+  const rows = groups.map((group) => {
+    const good = group.goodput
+      ? fmt(group.goodput.tokens_per_second.median, 2)
+      : "—";
+    const qualified = group.goodput && group.goodput.qualifying_rate !== null
+      ? (group.goodput.qualifying_rate * 100).toFixed(0) + "%"
+      : "—";
+    return `<tr>
+      <td>${group.concurrency}</td>
+      <td>${group.rounds}</td>
+      <td>${group.successful_requests}/${group.total_requests}</td>
+      <td>${fmt(group.output_tokens_per_second.median, 2)}</td>
+      <td>${fmt(group.ttft_mean_ms.median, 0)}</td>
+      <td>${fmt(group.tpot_mean_ms.median, 1)}</td>
+      <td>${fmt(group.latency_median_ms.median, 0)}</td>
+      <td>${good}</td>
+      <td>${qualified}</td>
+    </tr>`;
+  }).join("");
+  return `<table>
+    <thead><tr><th>并发</th><th>轮数</th><th>成功</th><th>吞吐 tok/s</th>
+    <th>TTFT ms</th><th>TPOT ms</th><th>延迟中位 ms</th><th>goodput</th><th>合格率</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+function renderCharts(summary) {
+  const groups = summary.groups || [];
+  const x = groups.map((g) => g.concurrency);
+  const raw = groups.map((g) => g.output_tokens_per_second.median);
+  const good = groups.map((g) => (g.goodput ? g.goodput.tokens_per_second.median : null));
+  const ttft = groups.map((g) => g.ttft_mean_ms.median);
+  const tpot = groups.map((g) => g.tpot_mean_ms.median);
+
+  charts.throughput = charts.throughput || echarts.init($("chart-throughput"));
+  charts.latency = charts.latency || echarts.init($("chart-latency"));
+
+  const hasGoodput = good.some((v) => v !== null);
+
+  charts.throughput.setOption({
+    title: { text: "吞吐 vs 并发 (tok/s)", textStyle: { fontSize: 13 } },
+    tooltip: { trigger: "axis" },
+    legend: { bottom: 0, textStyle: { fontSize: 11 } },
+    grid: { left: 48, right: 16, top: 40, bottom: 48 },
+    xAxis: { type: "category", data: x },
+    yAxis: { type: "value" },
+    series: [
+      { name: "原始吞吐", type: "line", data: raw, symbolSize: 7 },
+      ...(hasGoodput ? [{ name: "goodput", type: "line", data: good, symbolSize: 7 }] : []),
+    ],
+  }, true);
+
+  charts.latency.setOption({
+    title: { text: "延迟 vs 并发 (ms, 对数轴)", textStyle: { fontSize: 13 } },
+    tooltip: { trigger: "axis" },
+    legend: { bottom: 0, textStyle: { fontSize: 11 } },
+    grid: { left: 56, right: 16, top: 40, bottom: 48 },
+    xAxis: { type: "category", data: x },
+    yAxis: { type: "log" },
+    series: [
+      { name: "TTFT", type: "line", data: ttft, symbolSize: 7 },
+      { name: "TPOT", type: "line", data: tpot, symbolSize: 7 },
+    ],
+  }, true);
+}
+
+async function refreshDetail() {
+  if (!selected) return;
+  const run = await api(`/runs/${selected}`);
+  $("detail-card").hidden = false;
+  $("detail-title").textContent = `${run.kind} · ${run.name}`;
+
+  const percent = run.rounds_total ? (run.rounds_done / run.rounds_total) * 100 : 0;
+  $("detail-bar").style.width = percent + "%";
+  $("stop").disabled = !(run.status === "queued" || run.status === "running");
+
+  $("detail-meta").innerHTML = `
+    <p class="hint">id <code>${run.id}</code> · 状态 <span class="pill s-${run.status}">${run.status}</span>
+    · 进度 ${run.rounds_done}/${run.rounds_total}
+    ${run.folder ? `· 目录 <code>${run.folder.split("\\\\").pop()}</code>` : ""}</p>
+    ${run.error ? `<p class="hint" style="color:#b3261e">${run.error}</p>` : ""}`;
+
+  if (run.status === "completed" || run.status === "cancelled") {
+    if (summaryLoaded !== run.id) {
+      try {
+        const summary = await api(`/runs/${run.id}/summary`);
+        if (run.kind === "sweep") {
+          renderCharts(summary);
+          $("groups").innerHTML = renderGroups(summary.groups || []);
+        } else {
+          $("groups").innerHTML = `<table><tbody>
+            <tr><td>冷启动</td><td>${summary.cold}</td></tr>
+            <tr><td>就绪</td><td>${fmt(summary.ready_s * 1000, 1)} ms</td></tr>
+            <tr><td>首字</td><td>${fmt(summary.first_token_ms, 1)} ms</td></tr>
+            <tr><td>加载</td><td>${fmt(summary.load_ms, 1)} ms</td></tr>
+            <tr><td>备注</td><td>${(summary.notes || []).join("；") || "—"}</td></tr>
+          </tbody></table>`;
+          $("chart-throughput").innerHTML = "";
+          $("chart-latency").innerHTML = "";
+        }
+        summaryLoaded = run.id;
+      } catch (error) {
+        $("groups").innerHTML = `<p class="hint">读取摘要失败：${error.message}</p>`;
+      }
+    }
+  }
+}
+
+function syncKind() {
+  const startup = $("kind").value === "startup";
+  document.querySelectorAll(".sweep-only").forEach((el) => { el.hidden = startup; });
+  document.querySelectorAll(".startup-only").forEach((el) => { el.hidden = !startup; });
+}
+
+$("kind").addEventListener("change", syncKind);
+$("submit").addEventListener("click", submit);
+$("stop").addEventListener("click", stop);
+window.addEventListener("resize", () => {
+  Object.values(charts).forEach((chart) => chart && chart.resize());
+});
+
+syncKind();
+refreshRuns().catch(() => {});
+setInterval(() => {
+  refreshRuns().catch(() => {});
+  refreshDetail().catch(() => {});
+}, 2500);
+</script>
+</body>
+</html>

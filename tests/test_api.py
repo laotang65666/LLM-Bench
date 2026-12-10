@@ -407,3 +407,31 @@ def test_store_round_trip(tmp_path):
     assert store.get(run_id)["rounds_done"] == 4
 
     assert store.recent()[0]["id"] == run_id
+
+def test_index_page_is_served(app):
+
+    async def run():
+
+        page = await call(app, "GET", "/")
+
+        script = await call(app, "GET", "/static/echarts.min.js")
+
+        return page, script
+
+    page, script = asyncio.run(run())
+
+    assert page.status_code == 200
+
+    assert "text/html" in page.headers["content-type"]
+
+    # The form and the chart container are the parts a user touches
+    assert "LLM-Bench" in page.text
+
+    assert 'id="concurrency"' in page.text
+
+    assert "echarts" in page.text
+
+    # ECharts is served locally so the page works without a CDN
+    assert script.status_code == 200
+
+    assert len(script.content) > 100_000

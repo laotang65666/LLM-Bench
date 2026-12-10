@@ -30,3 +30,6 @@ api = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+llm_bench = ["static/*"]
