@@ -301,6 +301,10 @@ python -m pip install -e ".[test,api,yaml]"
 
 `compare` 只接受 `sweep_*` 目录。单轮实验目录（`experiment_*`）没有按并发度分组，传进去会直接报错，而不是安静地输出一张空表。
 
+## 许可与第三方
+
+代码以 MIT 许可发布，见 [LICENSE](LICENSE)。仓库自带的前端资源（ECharts、Saira 字体、界面组件套件）来源与许可见 [THIRD-PARTY.md](THIRD-PARTY.md)——它们是为了离线运行才随包分发，界面不含任何游戏素材。
+
 ## 一条命令启动
 
 Windows 双击仓库根目录的 `start.cmd`，或者：
