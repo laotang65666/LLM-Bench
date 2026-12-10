@@ -6,6 +6,11 @@ import httpx
 
 from .aggregate import SloTargets
 from .compare import format_comparison, load_sweep
+from .config_file import (
+    ConfigError,
+    load_matrix_config,
+    load_startup_config,
+)
 from .matrix import (
     MatrixConfig,
     plan_text,
@@ -65,6 +70,13 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="*",
         metavar="SWEEP_DIR",
         help="Saved sweep directories, used by the compare action.",
+    )
+
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="YAML file describing the run; when given, the run flags "
+        "below are ignored.",
     )
 
     parser.add_argument("--name", default="local-sweep")
@@ -201,6 +213,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def build_config(args) -> MatrixConfig:
+
+    if getattr(args, "config", None):
+
+        try:
+
+            config, base_url = load_matrix_config(Path(args.config))
+
+        except ConfigError as error:
+
+            raise ValueError(str(error)) from None
+
+        if base_url and not args.base_url:
+
+            args.base_url = base_url
+
+        return config
 
     slo = None
 
@@ -421,24 +449,40 @@ def run_startup(args) -> int:
 
     base_url = args.base_url or DEFAULT_URLS[args.provider]
 
-    try:
+    if getattr(args, "config", None):
 
-        config = StartupConfig(
-            model=args.model,
-            prompt=args.prompt,
-            provider=args.provider,
-            deployment=args.deployment,
-            max_tokens=args.max_tokens,
-            temperature=args.temperature,
-            poll_interval_s=args.poll_interval,
-            ready_timeout_s=args.ready_timeout,
-            timeout_s=args.timeout,
-            unload_first=args.unload_first,
-        )
+        try:
 
-    except ValueError as error:
+            config, file_url = load_startup_config(Path(args.config))
 
-        raise SystemExit(f"invalid configuration: {error}") from None
+        except ConfigError as error:
+
+            raise SystemExit(f"invalid configuration: {error}") from None
+
+        if file_url and not args.base_url:
+
+            base_url = file_url
+
+    else:
+
+        try:
+
+            config = StartupConfig(
+                model=args.model,
+                prompt=args.prompt,
+                provider=args.provider,
+                deployment=args.deployment,
+                max_tokens=args.max_tokens,
+                temperature=args.temperature,
+                poll_interval_s=args.poll_interval,
+                ready_timeout_s=args.ready_timeout,
+                timeout_s=args.timeout,
+                unload_first=args.unload_first,
+            )
+
+        except ValueError as error:
+
+            raise SystemExit(f"invalid configuration: {error}") from None
 
     async def measure():
 

@@ -22,6 +22,11 @@ monitor = [
     "psutil",
 ]
 
+# YAML configuration files
+yaml = [
+    "PyYAML",
+]
+
 # HTTP API and its server
 api = [
     "fastapi",

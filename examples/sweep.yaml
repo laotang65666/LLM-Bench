@@ -1,0 +1,29 @@
+name: qwen-local-repeat
+deployment: host
+server_parallel: 1
+
+service:
+  provider: ollama
+  base_url: http://127.0.0.1:11434
+  model: qwen2.5:7b-instruct-q4_K_M
+
+workload:
+  prompts:
+    - 请用300字左右介绍计算机操作系统的主要功能。
+  max_output_tokens: [256]
+  temperature: 0
+
+run:
+  concurrency: [1, 2, 4]
+  repeats: 3
+  requests_per_round: 6
+  warmup_per_round: 1
+  timeout_s: 180
+
+monitor:
+  interval_ms: 1000
+
+slo:
+  ttft_ms: 1000
+  tpot_ms: 50
+  success_rate: 0.99
