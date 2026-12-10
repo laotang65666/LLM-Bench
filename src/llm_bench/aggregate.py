@@ -41,6 +41,7 @@ class GroupSummary:
     # Interval between text chunks, taken from each round's request-level p95
     itl_p95_ms: MetricStats
 
+    latency_median_ms: MetricStats
     latency_mean_ms: MetricStats
     latency_p95_ms: MetricStats
 
@@ -147,6 +148,10 @@ def summarize_matrix(result: MatrixResult) -> MatrixSummary:
                 ]),
                 itl_p95_ms=_stats([
                     s.itl_p95.mean for s in summaries
+                ]),
+                latency_median_ms=_stats([
+                    s.client_duration.median
+                    for s in summaries
                 ]),
                 latency_mean_ms=_stats([
                     s.client_duration.mean

@@ -227,3 +227,47 @@ def test_metric_without_observations():
     assert group.ttft_mean_ms.count == 1
 
     assert group.ttft_mean_ms.median == 200
+
+def test_latency_median_differs_from_mean_on_skew():
+    """A skewed round must report its median, not its mean."""
+
+    durations = [1.0, 1.0, 100.0]
+
+    results = [
+        RequestResult(
+            model="demo",
+            timing=measure_timing([0.4, end - 0.4], end, 1),
+            output_tokens=1,
+            itl_p50_ms=1.0,
+        )
+        for end in durations
+    ]
+
+    result = MatrixResult(
+        config=MatrixConfig(
+            name="demo",
+            model="demo-model",
+            prompt="hello",
+            concurrency=(1,),
+            requests_per_round=3,
+        ),
+        rounds=[
+            RoundResult(
+                round=Round(index=0, repeat=0, concurrency=1),
+                started_at="s",
+                ended_at="e",
+                formal=BatchResult(results=results, elapsed_s=0.1),
+                gpu_samples=[],
+            )
+        ],
+        started_at="s",
+        ended_at="e",
+    )
+
+    group = summarize_matrix(result).groups[0]
+
+    assert group.latency_mean_ms.median == 34.0
+
+    assert group.latency_median_ms.median == 1.0
+
+    assert group.latency_p95_ms.median == 100.0

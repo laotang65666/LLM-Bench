@@ -44,12 +44,53 @@ def test_gpu_sample_parsed(monkeypatch):
 
     assert snapshot.gpus[0]["name"].startswith("NVIDIA GeForce")
 
-    assert snapshot.gpus[0]["memory.total"] == "8188"
+    # Numbers are normalized; identifiers stay strings
+    assert snapshot.gpus[0]["memory.total"] == 8188
 
-    assert snapshot.gpus[0]["clocks.max.sm"] == "2100"
+    assert snapshot.gpus[0]["driver_version"] == "550.54"
+
+    assert snapshot.gpus[0]["clocks.max.sm"] == 2100
 
     # A healthy GPU query must not add a failure note
     assert not any("nvidia-smi" in note for note in snapshot.notes)
+
+
+def test_gpu_missing_cells_become_null(monkeypatch):
+
+    # Real cards report unsupported fields this way instead of a number
+    monkeypatch.setattr(
+        env.subprocess,
+        "run",
+        fake_run("NVIDIA RTX 3090, 550.54, 24576, [N/A], [Not Supported], N/A, 8.6\n"),
+    )
+
+    snapshot = capture_environment()
+
+    gpu = snapshot.gpus[0]
+
+    assert gpu["temperature.gpu"] is None
+
+    assert gpu["power.limit"] is None
+
+    assert gpu["clocks.max.sm"] is None
+
+    # A genuine zero must survive as zero
+    assert gpu["memory.total"] == 24576
+
+
+def test_gpu_zero_is_kept(monkeypatch):
+
+    monkeypatch.setattr(
+        env.subprocess,
+        "run",
+        fake_run("NVIDIA RTX 3090, 550.54, 0, 0, 0, 0, 0\n"),
+    )
+
+    gpu = capture_environment().gpus[0]
+
+    assert gpu["memory.total"] == 0
+
+    assert gpu["temperature.gpu"] == 0
 
 
 def test_missing_nvidia_smi_is_recorded(monkeypatch):
@@ -183,3 +224,29 @@ def test_probe_unknown_provider():
     assert result["reachable"] is False
 
     assert result["provider"] == "vllm"
+
+def test_probe_uses_versioned_path_for_v1_base():
+
+    seen = []
+
+    def handler(request):
+
+        seen.append(request.url.path)
+
+        return httpx.Response(200, json={"data": [{"id": "m"}]})
+
+    async def run():
+
+        async with httpx.AsyncClient(
+            base_url="http://stub/v1",
+            transport=httpx.MockTransport(handler),
+        ) as client:
+
+            return await probe_service(client, "openai")
+
+    result = asyncio.run(run())
+
+    assert result["reachable"] is True
+
+    # The client base already carries /v1, so it must not be added twice
+    assert seen == ["/v1/models"]

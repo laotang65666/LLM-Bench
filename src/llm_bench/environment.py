@@ -8,6 +8,8 @@ from datetime import datetime
 
 import httpx
 
+from .client import versioned_path
+
 
 # Static per-GPU fields captured once per sweep
 GPU_FIELDS = (
@@ -83,6 +85,45 @@ def _host_info() -> tuple[dict, list[str]]:
     return info, notes
 
 
+# Cells nvidia-smi uses to mean "no value"
+MISSING_CELLS = {
+    "",
+    "N/A",
+    "n/a",
+    "[N/A]",
+    "[Not Supported]",
+    "[Unknown Error]",
+}
+
+# Fields kept verbatim because they identify the device rather than measure it
+TEXT_FIELDS = {"name", "driver_version"}
+
+
+def _cell(field_name: str, value: str):
+    """Normalize one nvidia-smi cell: missing becomes None, zero stays zero."""
+
+    text = value.strip()
+
+    if text in MISSING_CELLS:
+
+        return None
+
+    if field_name in TEXT_FIELDS:
+
+        return text
+
+    try:
+
+        number = float(text)
+
+    except ValueError:
+
+        # Anything unparsable is kept so the anomaly stays visible
+        return text
+
+    return int(number) if number.is_integer() else number
+
+
 def _gpu_info(timeout_s: float = 10) -> tuple[list[dict], list[str]]:
     """Static GPU information, or a recorded reason why it is missing."""
 
@@ -126,7 +167,10 @@ def _gpu_info(timeout_s: float = 10) -> tuple[list[dict], list[str]]:
                 "nvidia-smi returned an unexpected column count"
             ]
 
-        gpus.append(dict(zip(GPU_FIELDS, values)))
+        gpus.append({
+            field_name: _cell(field_name, value)
+            for field_name, value in zip(GPU_FIELDS, values)
+        })
 
     return gpus, []
 
@@ -209,10 +253,13 @@ async def probe_service(
 
     for key, path in PROBE_PATHS.get(provider, {}).items():
 
+        # A base URL that already ends with /v1 must not get a second one
+        target = versioned_path(str(client.base_url), path)
+
         try:
 
             response = await client.get(
-                path,
+                target,
                 timeout=timeout_s,
             )
 

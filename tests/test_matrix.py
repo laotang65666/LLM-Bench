@@ -436,3 +436,64 @@ def test_invalid_cli_levels():
     assert proc.returncode == 2
 
     assert "concurrency" in proc.stderr
+
+def test_bad_frame_does_not_abort_the_sweep(monkeypatch):
+    """One malformed response must stay a failed request, not kill the run."""
+
+    patch_monitor(monkeypatch)
+
+    patch_environment(monkeypatch)
+
+    calls = {"count": 0}
+
+    good = (
+        'data: {"choices": [{"delta": {"content": "A"}}]}\n'
+        'data: {"choices": [{"delta": {}, "finish_reason": "stop"}],'
+        ' "usage": {"prompt_tokens": 3, "completion_tokens": 1}}\n'
+        'data: [DONE]\n'
+    )
+
+    bad = 'data: {"choices": [{"delta": "oops"}]}\n'
+
+    def handler(request):
+
+        calls["count"] += 1
+
+        body = bad if calls["count"] == 1 else good
+
+        return httpx.Response(200, text=body)
+
+    config = make_config(
+        concurrency=(1,),
+        repeats=2,
+        requests_per_round=2,
+        warmup_per_round=0,
+        provider="openai",
+    )
+
+    async def run():
+
+        async with httpx.AsyncClient(
+            base_url="http://test.invalid",
+            transport=httpx.MockTransport(handler),
+        ) as client:
+
+            return await run_matrix(client, config)
+
+    result = asyncio.run(run())
+
+    # Both rounds ran to completion
+    assert len(result.rounds) == 2
+
+    first = result.rounds[0].formal.results
+
+    assert len(first) == 2
+
+    assert sorted(r.success for r in first) == [False, True]
+
+    assert [r.error_type for r in first if not r.success] == [
+        "invalid_response"
+    ]
+
+    # The sweep continued into the second round
+    assert len(result.rounds[1].formal.results) == 2

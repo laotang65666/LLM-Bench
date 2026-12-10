@@ -65,6 +65,45 @@ def _ms(ns: int | None) -> float | None:
     return None if ns is None else ns / 1_000_000
 
 
+def _token_count(value) -> int | None:
+    """Accept only a real non-negative integer token count."""
+
+    if type(value) is int and value >= 0:
+
+        return value
+
+    return None
+
+
+def versioned_path(base_url: str | None, path: str) -> str:
+    """
+    Apply an ``/v1`` prefix unless the base URL already carries one.
+
+    A service root of ``http://host:8000`` needs ``/v1/models``, while
+    ``http://host:8000/v1`` needs only ``/models``. Both shapes are common
+    in the wild, and asking the wrong one silently probes a dead route.
+    """
+
+    prefix = urlsplit(base_url or "").path.rstrip("/")
+
+    if prefix.endswith("/v1") and path.startswith("/v1/"):
+
+        return path[len("/v1"):]
+
+    return path
+
+
+def completions_path(base_url: str | None = None) -> str:
+    """
+    Return the chat completions path for a service base URL.
+
+    A base URL that already ends with ``/v1`` keeps its own prefix, so the
+    caller may pass either ``http://host:8000`` or ``http://host:8000/v1``.
+    """
+
+    return versioned_path(base_url, OPENAI_CHAT_PATH)
+
+
 def _now_iso() -> str:
     """Return the current local time with an explicit UTC offset."""
 
@@ -79,12 +118,7 @@ def completions_path(base_url: str | None = None) -> str:
     caller may pass either ``http://host:8000`` or ``http://host:8000/v1``.
     """
 
-    path = urlsplit(base_url or "").path.rstrip("/")
-
-    if path.endswith("/v1"):
-        return "/chat/completions"
-
-    return OPENAI_CHAT_PATH
+    return versioned_path(base_url, OPENAI_CHAT_PATH)
 
 
 @dataclass
@@ -418,11 +452,25 @@ async def _openai_stream(
             if not isinstance(choice, dict):
                 return recorder.failed("invalid_response")
 
-            # Streaming servers use delta, single-body servers use message
-            delta = choice.get("delta") or {}
-            message = choice.get("message") or {}
+            # Streaming servers use delta, single-body servers use message.
+            # Either may be absent, null or malformed; never trust the shape,
+            # and report a wrong shape instead of silently reading no text.
+            delta = choice.get("delta")
+            message = choice.get("message")
 
-            text = delta.get("content") or message.get("content")
+            if delta is not None and not isinstance(delta, dict):
+                return recorder.failed("invalid_response")
+
+            if message is not None and not isinstance(message, dict):
+                return recorder.failed("invalid_response")
+
+            text = None
+
+            if isinstance(delta, dict):
+                text = delta.get("content")
+
+            if not text and isinstance(message, dict):
+                text = message.get("content")
 
             if text:
                 recorder.times.append(ms)
@@ -438,16 +486,19 @@ async def _openai_stream(
         return recorder.failed("empty_response")
 
     # Cached prompt tokens are reported under one of two shapes
-    details = usage.get("prompt_tokens_details") or {}
+    details = usage.get("prompt_tokens_details")
 
-    cached_tokens = details.get("cached_tokens")
+    cached_tokens = None
+
+    if isinstance(details, dict):
+        cached_tokens = _token_count(details.get("cached_tokens"))
 
     if cached_tokens is None:
-        cached_tokens = usage.get("cached_tokens")
+        cached_tokens = _token_count(usage.get("cached_tokens"))
 
     return recorder.succeeded(
         done_reason=done_reason,
-        prompt_tokens=usage.get("prompt_tokens"),
+        prompt_tokens=_token_count(usage.get("prompt_tokens")),
         cached_tokens=cached_tokens,
-        output_tokens=usage.get("completion_tokens"),
+        output_tokens=_token_count(usage.get("completion_tokens")),
     )

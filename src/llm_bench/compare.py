@@ -10,6 +10,7 @@ COMPARABLE_FIELDS = (
     ("max_tokens", "output limit"),
     ("temperature", "temperature"),
     ("requests_per_round", "requests per round"),
+    ("warmup_per_round", "warmup per round"),
     ("prompt", "prompt"),
     ("gpu", "GPU"),
     ("driver", "driver"),
@@ -29,6 +30,7 @@ class SweepRecord:
     max_tokens: int | None
     temperature: float | None
     requests_per_round: int | None
+    warmup_per_round: int | None
     gpu: str | None
     driver: str | None
     groups: list[dict]
@@ -91,6 +93,18 @@ def load_sweep(folder: Path) -> SweepRecord:
 
     first_gpu = gpus[0] if gpus and isinstance(gpus[0], dict) else {}
 
+    # A single-round experiment directory also has config and summary files,
+    # but its summary groups by nothing. Loading it as an empty sweep would
+    # produce a silent, meaningless table.
+    raw_groups = summary.get("groups")
+
+    if not isinstance(raw_groups, list) or not raw_groups:
+
+        raise ValueError(
+            f"{folder.name} has no per-concurrency groups; "
+            "pass a sweep_* directory produced by the matrix runner"
+        )
+
     return SweepRecord(
         folder=folder,
         name=str(config.get("name") or folder.name),
@@ -105,10 +119,11 @@ def load_sweep(folder: Path) -> SweepRecord:
         max_tokens=config.get("max_tokens"),
         temperature=config.get("temperature"),
         requests_per_round=config.get("requests_per_round"),
+        warmup_per_round=config.get("warmup_per_round"),
         gpu=first_gpu.get("name"),
         driver=first_gpu.get("driver_version"),
         groups=[
-            group for group in summary.get("groups") or []
+            group for group in raw_groups
             if isinstance(group, dict)
         ],
     )

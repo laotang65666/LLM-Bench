@@ -169,7 +169,7 @@ $LASTEXITCODE
 | --- | --- |
 | `01_throughput.png` | 输出吞吐中位数随并发度的变化，误差棒是跨轮的最小到最大 |
 | `02_latency_ttft_tpot.png` | TTFT 与 TPOT 的中位数随并发度变化 |
-| `03_latency_percentiles.png` | 每轮请求延迟的中位数与 P95 |
+| `03_latency_percentiles.png` | 每轮请求延迟的中位数与 P95（旧结果没有中位数字段时回退到均值，并在图例注明） |
 | `04_timeline.png` | 每轮正式请求的时间条，叠加同轮 GPU 利用率 |
 
 绘图只依赖 matplotlib，不依赖 pandas。时间对齐按"同一台机器、去掉时区后的本地时间"处理：`rounds.json` 里带偏移、`gpu.csv` 里不带，两者相减得到相对本轮开始的秒数。若 `LLM-Bench/.venv` 里没有 matplotlib，可用上层 `E:\LLM-Lab\.venv` 的解释器运行，或自行 `pip install matplotlib`。
@@ -180,7 +180,9 @@ $LASTEXITCODE
 ./.venv/Scripts/python.exe -m llm_bench compare ./results/sweep_A ./results/sweep_B
 ```
 
-按并发度并排列出每次扫描的吞吐与延迟中位数，最后给出"不可直接比较"的原因：模型、协议、输出上限、温度、每轮请求数、提示词、GPU、驱动。某个字段在部分扫描里没有记录时写成 `not recorded`，不会误报成"不同"。若所有结果使用同一个 `deployment` 标签，会明确提示这只是重复性检查，而不是部署之间的差异。宿主机与容器对照时，三组各存一个扫描目录，用这一条命令并排看。
+按并发度并排列出每次扫描的吞吐与延迟中位数，最后给出"不可直接比较"的原因：模型、协议、输出上限、温度、每轮请求数、预热次数、提示词、GPU、驱动。某个字段在部分扫描里没有记录时写成 `not recorded`，不会误报成"不同"。若所有结果使用同一个 `deployment` 标签，会明确提示这只是重复性检查，而不是部署之间的差异。宿主机与容器对照时，三组各存一个扫描目录，用这一条命令并排看。
+
+`compare` 只接受 `sweep_*` 目录。单轮实验目录（`experiment_*`）没有按并发度分组，传进去会直接报错，而不是安静地输出一张空表。
 
 ## 查看实验结果
 

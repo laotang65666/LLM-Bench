@@ -35,6 +35,7 @@ def write_sweep(
     model="qwen",
     prompt="hello",
     max_tokens=256,
+    warmup=1,
     gpu="NVIDIA GeForce RTX 4060",
     driver="550.54",
     groups=None,
@@ -53,6 +54,7 @@ def write_sweep(
             "max_tokens": max_tokens,
             "temperature": 0.0,
             "requests_per_round": 3,
+            "warmup_per_round": warmup,
         }),
         encoding="utf-8",
     )
@@ -236,3 +238,35 @@ def test_compare_cli_requires_a_folder():
     with pytest.raises(SystemExit, match="at least one"):
 
         main(["compare"])
+
+def test_warmup_difference_is_reported(tmp_path):
+
+    a = load_sweep(write_sweep(tmp_path / "a"))
+
+    b = load_sweep(write_sweep(tmp_path / "b", warmup=0))
+
+    notes = disclosable_differences([a, b])
+
+    assert any("warmup per round differs" in note for note in notes)
+
+
+def test_single_round_experiment_is_rejected(tmp_path):
+    """A run_experiment directory has no groups and must not load silently."""
+
+    folder = tmp_path / "experiment_1"
+
+    folder.mkdir()
+
+    (folder / "config.json").write_text(
+        json.dumps({"name": "one", "model": "m", "prompt": "p"}),
+        encoding="utf-8",
+    )
+
+    (folder / "summary.json").write_text(
+        json.dumps({"total_requests": 6, "ttft": {"mean": 50.0}}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="groups"):
+
+        load_sweep(folder)

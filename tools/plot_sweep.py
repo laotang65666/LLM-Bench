@@ -62,6 +62,8 @@ COLOR_MEDIAN = "#1f5fa8"
 COLOR_SECOND = "#b5651d"
 COLOR_FAIL = "#c62828"
 COLOR_GPU = "#e07b00"
+# Distinct colors per GPU when a host exposes more than one card
+GPU_COLORS = ("#e07b00", "#7b4fbf", "#1f9d8f", "#b03a55")
 
 
 # --------------------------------------------------------------------------- #
@@ -134,7 +136,11 @@ def parse_gpu_timestamp(value):
 
 
 def load_gpu_samples(path):
-    """Map round_index -> sorted [(naive local datetime, utilization_pct), ...]."""
+    """Map (round_index, gpu_index) -> sorted [(naive local datetime, util_pct), ...].
+
+    Keying on the pair keeps a multi-GPU host from collapsing two cards into
+    one misleading utilization line.
+    """
     samples = {}
     if not path.is_file():
         return samples
@@ -155,7 +161,10 @@ def load_gpu_samples(path):
         key = safe_float(row.get("round_index"))
         if util is None or stamp is None or key is None:
             continue
-        samples.setdefault(int(key), []).append((stamp, util))
+        gpu = safe_float(row.get("gpu_index"))
+        samples.setdefault((int(key), int(gpu) if gpu is not None else 0), []).append(
+            (stamp, util)
+        )
     for series in samples.values():
         series.sort(key=lambda item: item[0])
     return samples
@@ -192,14 +201,16 @@ def metric_points(groups, key):
 
 
 def error_bars(points, log_scale=False):
-    """Build asymmetric yerr from min/max; clamp to stay positive on log axes."""
+    """Build asymmetric yerr from min/max; keep a zero-length whisker zero."""
     lower, upper = [], []
     for _, median, low, high in points:
         down = median - low if low is not None else 0.0
         up = high - median if high is not None else 0.0
         if log_scale:
-            down = down if 0.0 < down < median else median * 0.01
-            up = up if up > 0.0 else median * 0.01
+            # A log axis cannot render a non-positive lower bound, so only a
+            # crossing whisker is clamped. Nothing is invented for zero spread.
+            down = max(0.0, min(down, median * 0.999))
+            up = max(up, 0.0)
         else:
             down = max(down, 0.0)
             up = max(up, 0.0)
@@ -386,12 +397,19 @@ def plot_ttft_tpot(groups, path, title_suffix=""):
     a linear axis keeps the magnitude honest and the panel carries a note
     saying so.
     """
-    ttft = [point for point in metric_points(groups, "ttft_mean_ms") if point[1] > 0]
-    tpot = [point for point in metric_points(groups, "tpot_mean_ms") if point[1] > 0]
+    ttft = metric_points(groups, "ttft_mean_ms")
+    tpot = metric_points(groups, "tpot_mean_ms")
+
+    # A genuine zero cannot be drawn on a log axis; fall back to linear then
+    log_scale = bool(ttft) and all(point[1] > 0 for point in ttft)
+    ttft_label = (
+        "TTFT (ms, log scale)" if log_scale else "TTFT (ms, linear scale)"
+    )
+
     fig, axes = plt.subplots(1, 2, figsize=(11.0, 4.4))
     panels = (
         (axes[0], ttft, "TTFT median (whiskers: min-max)", COLOR_MEDIAN,
-         "TTFT (ms, log scale)", True, ""),
+         ttft_label, log_scale, ""),
         (axes[1], tpot, "TPOT median (whiskers: min-max)", COLOR_SECOND,
          "TPOT (ms, linear scale)", False, spread_note(tpot)),
     )
@@ -418,21 +436,33 @@ def plot_ttft_tpot(groups, path, title_suffix=""):
 # Figure 3: latency median and P95
 # --------------------------------------------------------------------------- #
 def plot_latency_percentiles(groups, path, title_suffix=""):
-    """Median request latency and P95 (medians across rounds) vs concurrency."""
+    """Median request latency and P95 (medians across rounds) vs concurrency.
+
+    The first series is the median of each round's median latency. Older
+    sweeps only recorded the round mean, so they fall back to it and the
+    legend says which one is drawn.
+    """
+    median_points = metric_points(groups, "latency_median_ms")
     mean_points = metric_points(groups, "latency_mean_ms")
     p95_points = metric_points(groups, "latency_p95_ms")
+
+    if median_points:
+        first_points, first_label = median_points, "median request latency"
+    else:
+        first_points, first_label = mean_points, "mean request latency (legacy sweep)"
+
     fig, ax = plt.subplots(figsize=(7.4, 4.6))
-    if not mean_points and not p95_points:
+    if not first_points and not p95_points:
         empty_message(ax, "no latency samples (count == 0 or missing)")
     else:
         # Convert to seconds: request latencies here are tens of seconds.
-        mean_s = [(c, m / 1000.0, lo / 1000.0 if lo is not None else None,
-                   hi / 1000.0 if hi is not None else None)
-                  for c, m, lo, hi in mean_points]
+        first_s = [(c, m / 1000.0, lo / 1000.0 if lo is not None else None,
+                    hi / 1000.0 if hi is not None else None)
+                   for c, m, lo, hi in first_points]
         p95_s = [(c, m / 1000.0, lo / 1000.0 if lo is not None else None,
                   hi / 1000.0 if hi is not None else None)
                  for c, m, lo, hi in p95_points]
-        draw_series(ax, mean_s, "median request latency", COLOR_MEDIAN, unit=" s",
+        draw_series(ax, first_s, first_label, COLOR_MEDIAN, unit=" s",
                     annotation_offset=(26, -10))
         draw_series(ax, p95_s, "P95 request latency", COLOR_SECOND, unit=" s",
                     annotation_offset=(4, 12))
@@ -468,9 +498,14 @@ def round_start_time(round_obj):
     return None
 
 
-def request_span(result, fallback_start):
-    """Return (start, end) naive datetimes for one request record."""
-    start = parse_iso_local(result.get("started_at")) or fallback_start
+def request_span(result):
+    """Return (start, end) naive datetimes for one request, or None.
+
+    Nothing is inferred from the round start: a request whose own timestamps
+    are missing cannot be placed on the timeline, and drawing it at t=0 would
+    claim it ran first.
+    """
+    start = parse_iso_local(result.get("started_at"))
     if start is None:
         return None
     end = parse_iso_local(result.get("finished_at"))
@@ -480,12 +515,12 @@ def request_span(result, fallback_start):
         if duration_ms is not None:
             end = start + timedelta(milliseconds=duration_ms)
     if end is None or end < start:
-        end = start
+        return start, start
     return start, end
 
 
 def draw_round(ax, round_obj, gpu_map):
-    """Draw request spans for one round plus its GPU utilization curve.
+    """Draw request spans for one round plus its GPU utilization curves.
 
     Returns the largest positive x (seconds since round start), or None.
     """
@@ -497,19 +532,29 @@ def draw_round(ax, round_obj, gpu_map):
     results = formal.get("results") if isinstance(formal.get("results"), list) else []
     span_max = 0.0
     bars = 0
+    skipped = 0
     for index, result in enumerate(results):
         if not isinstance(result, dict):
+            skipped += 1
             continue
-        span = request_span(result, start)
+        span = request_span(result)
         if span is None:
+            skipped += 1
             continue
         begin, finish = span
         left = (begin - start).total_seconds()
-        width = max((finish - start).total_seconds() - left, 0.01)
+        width = (finish - start).total_seconds() - left
         failed = bool(result.get("error_type")) or result.get("success") is False
-        ax.barh(index, width, left=left, height=0.62,
-                color=COLOR_FAIL if failed else COLOR_MEDIAN,
-                alpha=0.85 if failed else 0.75, edgecolor="none", zorder=2)
+        color = COLOR_FAIL if failed else COLOR_MEDIAN
+        if width > 0.01:
+            ax.barh(index, width, left=left, height=0.62,
+                    color=color, alpha=0.85 if failed else 0.75,
+                    edgecolor="none", zorder=2)
+        else:
+            # A sub-10 ms request keeps its true duration as a tick mark
+            ax.plot([left], [index], marker="|", color=color, markersize=7,
+                    markeredgewidth=1.6, zorder=3)
+            width = 0.0
         if failed:
             label = str(result.get("error_type") or "failed")
             ax.annotate(label, (left + width, index), xytext=(4, 0),
@@ -524,20 +569,36 @@ def draw_round(ax, round_obj, gpu_map):
     else:
         ax.text(0.5, 0.5, "no formal requests", transform=ax.transAxes,
                 ha="center", va="center", fontsize=9, color="#888888")
+    if skipped:
+        ax.text(0.5, -0.16, f"{skipped} request(s) without timestamps not drawn",
+                transform=ax.transAxes, ha="center", va="top", fontsize=7,
+                color="#888888")
     ax.invert_yaxis()
     ax.grid(True, which="major", axis="x", linestyle=":", linewidth=0.7, alpha=0.6)
 
+    # One line per GPU: a two-card host must not look like one wild curve
     round_index = safe_float(round_obj.get("index"))
-    samples = gpu_map.get(int(round_index)) if round_index is not None else None
-    if samples:
+    series = []
+    if round_index is not None:
+        series = sorted(
+            (gpu, values)
+            for (rid, gpu), values in gpu_map.items()
+            if rid == int(round_index) and values
+        )
+    if series:
         twin = ax.twinx()
-        xs = [(stamp - start).total_seconds() for stamp, _ in samples]
-        ys = [util for _, util in samples]
-        twin.plot(xs, ys, color=COLOR_GPU, linewidth=1.0, alpha=0.9, zorder=4)
+        for position, (gpu, values) in enumerate(series):
+            xs = [(stamp - start).total_seconds() for stamp, _ in values]
+            ys = [util for _, util in values]
+            twin.plot(xs, ys, linewidth=1.0, alpha=0.9, zorder=4,
+                      color=GPU_COLORS[position % len(GPU_COLORS)],
+                      label=f"GPU {gpu}")
+            span_max = max(span_max, max(xs))
         twin.set_ylim(-3.0, 105.0)
         twin.set_ylabel("GPU util (%)", fontsize=9, color=COLOR_GPU)
         twin.tick_params(axis="y", labelsize=8, colors=COLOR_GPU)
-        span_max = max(span_max, max(xs))
+        if len(series) > 1:
+            twin.legend(fontsize=7, loc="lower right")
     else:
         ax.text(0.995, 0.06, "no GPU samples for this round", transform=ax.transAxes,
                 ha="right", va="bottom", fontsize=8, color="#888888")
@@ -551,8 +612,10 @@ def draw_round(ax, round_obj, gpu_map):
         parts.append(f"concurrency {int(concurrency)}")
     if repeat is not None:
         parts.append(f"repeat {int(repeat)}")
-    if samples:
-        parts.append(f"{len(samples)} GPU samples")
+    if series:
+        parts.append(
+            f"{sum(len(values) for _, values in series)} GPU samples"
+        )
     ax.set_title("  |  ".join(parts), fontsize=10)
     return span_max if span_max > 0 else None
 
@@ -627,10 +690,13 @@ def build_figures(sweep_dir, out_dir):
 
     usable_rounds = [item for item in rounds if isinstance(item, dict)]
     gpu_total = sum(len(series) for series in gpu_map.values())
+    round_ids = {rid for rid, _ in gpu_map}
+    gpu_ids = {gid for _, gid in gpu_map}
     print(f"sweep dir          : {sweep_dir}")
     print(f"groups plotted     : {len(groups)}")
     print(f"rounds in json     : {len(usable_rounds)}")
-    print(f"gpu samples loaded : {gpu_total} across {len(gpu_map)} round id(s)")
+    print(f"gpu samples loaded : {gpu_total} across {len(round_ids)} round id(s), "
+          f"{len(gpu_ids)} gpu id(s)")
     for path in targets:
         size = path.stat().st_size if path.is_file() else 0
         print(f"  {path.name:<28} {size:>9} bytes")

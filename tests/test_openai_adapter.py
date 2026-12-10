@@ -428,3 +428,48 @@ def test_unknown_provider():
     with pytest.raises(ValueError, match="provider"):
 
         asyncio.run(run())
+
+def test_malformed_delta_is_a_failure_not_a_crash(monkeypatch):
+    """A wrong field shape must be recorded against the request."""
+
+    result = run_timed(monkeypatch, [
+        (50, sse({"choices": [{"delta": "oops"}]})),
+    ])
+
+    assert not result.success
+
+    assert result.error_type == "invalid_response"
+
+
+def test_malformed_message_is_a_failure(monkeypatch):
+
+    result = run_timed(monkeypatch, [
+        (50, sse({"choices": [{"message": ["oops"]}]})),
+    ])
+
+    assert result.error_type == "invalid_response"
+
+
+def test_string_token_counts_are_rejected(monkeypatch):
+
+    result = run_timed(monkeypatch, [
+        (80, sse(text_frame("A"))),
+        (120, sse(text_frame("B"))),
+        (160, sse(text_frame("C"))),
+        (175, sse(finish_frame("stop", {
+            "prompt_tokens": 42,
+            "completion_tokens": "5",
+        }))),
+        (175, "data: [DONE]"),
+    ])
+
+    assert result.success
+
+    # A quoted count is missing data, not a number
+    assert result.output_tokens is None
+
+    assert result.timing.tpot_ms is None
+
+    assert result.prompt_tokens == 42
+
+    assert result.text_chunks == 3
