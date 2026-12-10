@@ -276,12 +276,18 @@ def format_groups(summary) -> str:
     header = (
         f"{'Conc':>5} {'Rounds':>7} {'Success':>9} "
         f"{'Out tok/s':>11} {'TTFT ms':>10} "
-        f"{'TPOT ms':>9} {'Lat ms':>10}"
+        f"{'TPOT ms':>9} {'Lat ms':>10} {'goodput':>9}"
     )
 
     lines = [header, "-" * len(header)]
 
     for group in summary.groups:
+
+        useful = (
+            number(group.goodput.tokens_per_second.median)
+            if group.goodput is not None
+            else "—"
+        )
 
         lines.append(
             f"{group.concurrency:>5} {group.rounds:>7} "
@@ -289,7 +295,8 @@ def format_groups(summary) -> str:
             f"{number(group.output_tokens_per_second.median):>11} "
             f"{number(group.ttft_mean_ms.median):>10} "
             f"{number(group.tpot_mean_ms.median):>9} "
-            f"{number(group.latency_mean_ms.median):>10}"
+            f"{number(group.latency_mean_ms.median):>10} "
+            f"{useful:>9}"
         )
 
     return "\n".join(lines)
