@@ -7,6 +7,7 @@ import sys
 import httpx
 import pytest
 
+from llm_bench.environment import EnvironmentSnapshot
 from llm_bench.matrix import (
     MatrixConfig,
     plan_rounds,
@@ -194,6 +195,38 @@ def patch_monitor(monkeypatch):
     return calls
 
 
+def patch_environment(monkeypatch, models=("demo-model",)):
+
+    async def fake_probe(client, provider, timeout_s=5.0):
+
+        return {
+            "provider": provider,
+            "reachable": True,
+            "models": list(models),
+        }
+
+    def fake_capture(service=None):
+
+        return EnvironmentSnapshot(
+            captured_at="2026-12-10T13:00:00+09:00",
+            python="3.12.10",
+            platform={"system": "Test"},
+            host={"cpu_count": 8, "psutil": False},
+            gpus=[{"name": "stub"}],
+            service=service or {},
+        )
+
+    monkeypatch.setattr(
+        "llm_bench.matrix.probe_service",
+        fake_probe,
+    )
+
+    monkeypatch.setattr(
+        "llm_bench.matrix.capture_environment",
+        fake_capture,
+    )
+
+
 def run_matrix_mock(monkeypatch, config):
 
     async def run():
@@ -212,9 +245,18 @@ def test_run_matrix_tags_rounds(monkeypatch):
 
     calls = patch_monitor(monkeypatch)
 
+    patch_environment(monkeypatch)
+
     result = run_matrix_mock(monkeypatch, make_config())
 
     assert len(result.rounds) == 4
+
+    # Machine state is captured on both sides of the sweep
+    assert result.environment_start is not None
+
+    assert result.environment_end is not None
+
+    assert result.environment_start.service["models"] == ["demo-model"]
 
     # Monitoring restarted for every round
     assert len(calls) == 4
@@ -254,6 +296,8 @@ def test_run_matrix_warmup_failure(monkeypatch):
 
     patch_monitor(monkeypatch)
 
+    patch_environment(monkeypatch)
+
     def failing(request):
 
         return httpx.Response(500)
@@ -275,6 +319,8 @@ def test_run_matrix_warmup_failure(monkeypatch):
 def test_save_matrix_writes_artifacts(monkeypatch, tmp_path):
 
     patch_monitor(monkeypatch)
+
+    patch_environment(monkeypatch)
 
     config = make_config(repeats=2)
 
@@ -327,6 +373,17 @@ def test_save_matrix_writes_artifacts(monkeypatch, tmp_path):
         rows = list(csv.DictReader(f))
 
     assert [r["round_index"] for r in rows] == ["0", "1", "2", "3"]
+
+    # Environment snapshots surround the sweep
+    environment = json.loads(
+        (folder / "environment.json").read_text(encoding="utf-8")
+    )
+
+    assert environment["started"]["python"] == "3.12.10"
+
+    assert environment["started"]["service"]["reachable"] is True
+
+    assert environment["ended"]["notes"] == []
 
 
 def test_preview_cli(tmp_path):

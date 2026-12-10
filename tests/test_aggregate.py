@@ -12,7 +12,7 @@ from llm_bench.runner import BatchResult
 import pytest
 
 
-def make_request(tokens=100, elapsed_ms=1000.0):
+def make_request(tokens=100, elapsed_ms=1000.0, itl=None):
 
     return RequestResult(
         model="demo",
@@ -22,6 +22,9 @@ def make_request(tokens=100, elapsed_ms=1000.0):
             tokens,
         ),
         output_tokens=tokens,
+        itl_p50_ms=itl,
+        itl_p95_ms=itl,
+        itl_max_ms=itl,
     )
 
 
@@ -41,9 +44,10 @@ def make_round(
     elapsed_s=1.0,
     tokens=100,
     failures=0,
+    itl=None,
 ):
 
-    results = [make_request(tokens, elapsed_s * 1000)]
+    results = [make_request(tokens, elapsed_s * 1000, itl)]
 
     results += [
         make_failed(elapsed_s * 1000) for _ in range(failures)
@@ -86,14 +90,19 @@ def test_median_across_repeats():
 
     # One 100 token request per round, so token rate is 100/elapsed
     rounds = [
-        make_round(0, 1, repeat=0, elapsed_s=1.0),
-        make_round(1, 1, repeat=1, elapsed_s=0.5),
-        make_round(2, 1, repeat=2, elapsed_s=1 / 3),
+        make_round(0, 1, repeat=0, elapsed_s=1.0, itl=10),
+        make_round(1, 1, repeat=1, elapsed_s=0.5, itl=20),
+        make_round(2, 1, repeat=2, elapsed_s=1 / 3, itl=30),
     ]
 
     summary = summarize_matrix(make_result(rounds))
 
     group = summary.groups[0]
+
+    # Chunk intervals are aggregated like every other round metric
+    assert group.itl_p95_ms.count == 3
+
+    assert group.itl_p95_ms.median == pytest.approx(20)
 
     assert group.rounds == 3
 

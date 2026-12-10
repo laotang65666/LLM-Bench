@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from statistics import mean, median, stdev
 
 from .client import RequestResult
+from .metrics import percentile
 
 @dataclass(frozen=True)
 class Distribution:
@@ -42,39 +43,10 @@ class RequestSummary:
     tpot: Distribution
     client_duration: Distribution
 
-def percentile(
-    values: list[float],
-    p: float,
-) -> float | None:
-    """
-    Calculate a percentile using the nearest-rank method.
-
-    Args:
-        values: A list of numerical observations.
-        p: Percentile in the range (0, 100].
-
-    Returns:
-        The percentile value, or None if the sample is empty.
-
-    Raises:
-        ValueError: If p is outside the valid range.
-    """
-
-    # Validate percentile
-    if not 0 < p <= 100:
-        raise ValueError("p must be in (0, 100]")
-
-    # Handle empty samples
-    if not values:
-        return None
-
-    # Sort without modifying the original data
-    sorted_values = sorted(values)
-
-    # Calculate nearest rank
-    rank = math.ceil(len(sorted_values) * p / 100)
-
-    return sorted_values[rank - 1]
+    # Interval between consecutive text chunks
+    itl_p50: Distribution
+    itl_p95: Distribution
+    itl_max: Distribution
 
 
 def summarize_distribution(
@@ -195,5 +167,17 @@ def summarize_requests(
 
         client_duration=summarize_distribution(
             [r.timing.client_duration_ms for r in successful]
+        ),
+
+        itl_p50=summarize_distribution(
+            [r.itl_p50_ms for r in successful]
+        ),
+
+        itl_p95=summarize_distribution(
+            [r.itl_p95_ms for r in successful]
+        ),
+
+        itl_max=summarize_distribution(
+            [r.itl_max_ms for r in successful]
         ),
     )

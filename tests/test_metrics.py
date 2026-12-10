@@ -1,4 +1,7 @@
-from llm_bench.metrics import measure_timing
+from llm_bench.metrics import (
+    inter_token_latency,
+    measure_timing,
+)
 
 
 def test_three_chunks_five_tokens():
@@ -47,3 +50,45 @@ def test_zero_is_valid():
 
     assert timing.ttft_ms == 0.0
     assert timing.tpot_ms == 0.0
+def test_itl_even_chunks():
+    gaps = inter_token_latency([80, 120, 160])
+
+    assert gaps.count == 2
+    assert gaps.p50_ms == 40
+    assert gaps.p95_ms == 40
+    assert gaps.max_ms == 40
+
+
+def test_itl_uneven_chunks():
+    # Gaps are 10, 40 and 1 ms
+    gaps = inter_token_latency([0, 10, 50, 51])
+
+    assert gaps.count == 3
+    assert gaps.p50_ms == 10
+    assert gaps.p95_ms == 40
+    assert gaps.max_ms == 40
+
+
+def test_itl_single_chunk_has_no_interval():
+    gaps = inter_token_latency([80])
+
+    assert gaps.count == 0
+    assert gaps.p50_ms is None
+    assert gaps.p95_ms is None
+    assert gaps.max_ms is None
+
+
+def test_itl_empty_stream():
+    gaps = inter_token_latency([])
+
+    assert gaps.count == 0
+    assert gaps.max_ms is None
+
+
+def test_itl_p95_is_not_the_mean():
+    # One stalled gap dominates the tail but not the median
+    gaps = inter_token_latency([0, 1, 2, 3, 4, 100])
+
+    assert gaps.count == 5
+    assert gaps.p50_ms == 1
+    assert gaps.p95_ms == 96

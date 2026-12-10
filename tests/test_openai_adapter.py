@@ -191,6 +191,11 @@ def test_stream_timing(monkeypatch):
 
     assert result.done_reason == "stop"
 
+    # Chunk gaps come from the two 40 ms intervals between text frames
+    assert result.itl_p50_ms == 40
+
+    assert result.itl_max_ms == 40
+
 
 def test_timeline_metadata(monkeypatch):
 

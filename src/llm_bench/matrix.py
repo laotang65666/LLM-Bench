@@ -7,6 +7,11 @@ import httpx
 
 from .aggregate import MatrixSummary, summarize_matrix
 from .client import PROVIDERS
+from .environment import (
+    EnvironmentSnapshot,
+    capture_environment,
+    probe_service,
+)
 from .monitoring.models import GPUSample
 from .monitoring.monitor import monitor_gpu
 from .runner import BatchResult, run_batch
@@ -161,6 +166,10 @@ class MatrixResult:
     started_at: str
     ended_at: str
 
+    # Machine and service state before and after the sweep
+    environment_start: EnvironmentSnapshot | None = None
+    environment_end: EnvironmentSnapshot | None = None
+
     @property
     def summary(self) -> MatrixSummary:
         """Aggregate rounds by concurrency level."""
@@ -257,6 +266,11 @@ async def run_matrix(
 
     started_at = datetime.now().astimezone().isoformat()
 
+    # Record what is deployed and on which machine before any request
+    environment_start = capture_environment(
+        await probe_service(client, config.provider)
+    )
+
     results = []
 
     for round_ in plan_rounds(config):
@@ -265,11 +279,18 @@ async def run_matrix(
             await _run_round(client, config, round_)
         )
 
+    # Capture again so a mid-sweep change becomes visible
+    environment_end = capture_environment(
+        await probe_service(client, config.provider)
+    )
+
     return MatrixResult(
         config=config,
         rounds=results,
         started_at=started_at,
         ended_at=datetime.now().astimezone().isoformat(),
+        environment_start=environment_start,
+        environment_end=environment_end,
     )
 
 

@@ -38,6 +38,9 @@ class GroupSummary:
     ttft_mean_ms: MetricStats
     tpot_mean_ms: MetricStats
 
+    # Interval between text chunks, taken from each round's request-level p95
+    itl_p95_ms: MetricStats
+
     latency_mean_ms: MetricStats
     latency_p95_ms: MetricStats
 
@@ -141,6 +144,9 @@ def summarize_matrix(result: MatrixResult) -> MatrixSummary:
                 ]),
                 tpot_mean_ms=_stats([
                     s.tpot.mean for s in summaries
+                ]),
+                itl_p95_ms=_stats([
+                    s.itl_p95.mean for s in summaries
                 ]),
                 latency_mean_ms=_stats([
                     s.client_duration.mean

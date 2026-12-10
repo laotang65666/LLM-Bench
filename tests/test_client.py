@@ -296,3 +296,34 @@ with patch("socket.socket.connect") as connect:
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == proc.stderr == ""
     assert not list(tmp_path.iterdir())
+def test_itl_from_stream(monkeypatch):
+
+    result = run_timed(monkeypatch, [
+        (30, {"response": "", "done": False}),
+        (80, {"response": "A", "done": False}),
+        (140, {"response": "B", "done": False}),
+        (180, {"response": "C", "done": True, "eval_count": 5}),
+    ])
+
+    # Gaps between non-empty chunks are 60 and 40 ms
+    assert result.itl_p50_ms == 50
+
+    assert result.itl_p95_ms == 60
+
+    assert result.itl_max_ms == 60
+
+    # TPOT still uses the server token count, not the chunk count
+    assert result.timing.tpot_ms == 25
+
+
+def test_itl_missing_with_one_chunk(monkeypatch):
+
+    result = run_timed(monkeypatch, [
+        (80, {"response": "A", "done": True, "eval_count": 1}),
+    ])
+
+    assert result.success
+
+    assert result.itl_p50_ms is None
+
+    assert result.itl_max_ms is None

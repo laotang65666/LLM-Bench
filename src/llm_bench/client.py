@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .metrics import Timing, measure_timing
+from .metrics import Timing, inter_token_latency, measure_timing
 
 # Inference service protocols supported by this client
 PROVIDERS = ("ollama", "openai")
@@ -43,6 +43,11 @@ class RequestResult:
     load_duration_ms: float | None = None
     prefill_duration_ms: float | None = None
     decode_duration_ms: float | None = None
+
+    # Gap between consecutive text chunks
+    itl_p50_ms: float | None = None
+    itl_p95_ms: float | None = None
+    itl_max_ms: float | None = None
 
     # Protocol and timeline metadata
     provider: str | None = None
@@ -125,6 +130,9 @@ class _Recorder:
     ) -> RequestResult:
         """Build a completion record from the observed stream."""
 
+        # Gaps between chunks describe how evenly the stream arrived
+        gaps = inter_token_latency(self.times)
+
         return RequestResult(
             model=self.model,
             provider=self.provider,
@@ -145,6 +153,9 @@ class _Recorder:
             load_duration_ms=load_duration_ms,
             prefill_duration_ms=prefill_duration_ms,
             decode_duration_ms=decode_duration_ms,
+            itl_p50_ms=gaps.p50_ms,
+            itl_p95_ms=gaps.p95_ms,
+            itl_max_ms=gaps.max_ms,
         )
 
 

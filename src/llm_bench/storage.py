@@ -250,4 +250,21 @@ def save_matrix(
         },
     )
 
+    # Save the machine and service state seen before and after the sweep
+    save_json(
+        folder / "environment.json",
+        {
+            "started": (
+                asdict(result.environment_start)
+                if result.environment_start
+                else None
+            ),
+            "ended": (
+                asdict(result.environment_end)
+                if result.environment_end
+                else None
+            ),
+        },
+    )
+
     return folder
