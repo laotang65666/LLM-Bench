@@ -66,7 +66,7 @@ python -m pip install -e ".[test,monitor]"
 已有可用的 `.venv` 时直接复用。按实际位置修改项目路径，在 PowerShell 中运行以下命令。
 
 ```powershell
-Set-Location E:/LLM-Lab/LLM-Bench -ErrorAction Stop
+Set-Location <克隆下来的仓库根目录> -ErrorAction Stop
 code .
 ```
 
@@ -289,7 +289,7 @@ python -m pip install -e ".[test,api,yaml]"
 | `03_latency_percentiles.png` | 每轮请求延迟的中位数与 P95（旧结果没有中位数字段时回退到均值，并在图例注明） |
 | `04_timeline.png` | 每轮正式请求的时间条，叠加同轮 GPU 利用率 |
 
-绘图只依赖 matplotlib，不依赖 pandas。时间对齐按"同一台机器、去掉时区后的本地时间"处理：`rounds.json` 里带偏移、`gpu.csv` 里不带，两者相减得到相对本轮开始的秒数。若 `LLM-Bench/.venv` 里没有 matplotlib，可用上层 `E:\LLM-Lab\.venv` 的解释器运行，或自行 `pip install matplotlib`。
+绘图只依赖 matplotlib，不依赖 pandas。时间对齐按"同一台机器、去掉时区后的本地时间"处理：`rounds.json` 里带偏移、`gpu.csv` 里不带，两者相减得到相对本轮开始的秒数。若项目 `.venv` 里没有 matplotlib，可另建一个装了它的环境来跑这个脚本，或直接 `pip install matplotlib`。
 
 ### 对照多次扫描
 
