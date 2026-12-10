@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from statistics import median
 from typing import TYPE_CHECKING
@@ -7,7 +8,139 @@ from typing import TYPE_CHECKING
 from .stats import RequestSummary, summarize_requests
 
 if TYPE_CHECKING:
-    from .matrix import MatrixResult
+    from .matrix import MatrixResult, RoundResult
+
+
+@dataclass(frozen=True, kw_only=True)
+class SloTargets:
+    """Service objectives that separate useful work from total work."""
+
+    ttft_ms: float
+    tpot_ms: float
+    success_rate: float = 0.99
+
+    def __post_init__(self):
+        """Validate the objectives."""
+
+        for name in ("ttft_ms", "tpot_ms"):
+
+            value = getattr(self, name)
+
+            if not math.isfinite(value) or value <= 0:
+
+                raise ValueError(
+                    f"{name} must be finite and positive"
+                )
+
+        if (
+            not math.isfinite(self.success_rate)
+            or not 0 < self.success_rate <= 1
+        ):
+
+            raise ValueError("success_rate must be in (0, 1]")
+
+
+@dataclass(frozen=True, kw_only=True)
+class GoodputStats:
+    """Useful throughput under one set of objectives."""
+
+    # The objectives applied, echoed so the number stays reproducible
+    ttft_ms: float
+    tpot_ms: float
+    success_floor: float
+
+    total_requests: int
+    qualifying_requests: int
+    qualifying_rate: float | None
+
+    # Requests and tokens that actually met the objectives
+    requests_per_second: MetricStats
+    tokens_per_second: MetricStats
+
+    # The success floor is a gate on the whole group, not a multiplier
+    success_gate_met: bool
+
+
+def meets_targets(result, slo: SloTargets) -> bool:
+    """
+    Whether one request is useful to the user.
+
+    A request without a per-token interval cannot be judged against a TPOT
+    objective, so it does not qualify rather than being assumed good.
+    """
+
+    if not result.success:
+
+        return False
+
+    ttft = result.timing.ttft_ms
+
+    tpot = result.timing.tpot_ms
+
+    if ttft is None or tpot is None:
+
+        return False
+
+    return ttft <= slo.ttft_ms and tpot <= slo.tpot_ms
+
+
+def _goodput(
+    rounds: list[RoundResult],
+    slo: SloTargets,
+    success_rate: float | None,
+) -> GoodputStats:
+    """Compute useful throughput for one concurrency level."""
+
+    request_rates: list[float] = []
+
+    token_rates: list[float | None] = []
+
+    qualifying = 0
+
+    total = 0
+
+    for round_ in rounds:
+
+        results = round_.formal.results
+
+        elapsed = round_.formal.elapsed_s
+
+        useful = [
+            result for result in results
+            if meets_targets(result, slo)
+        ]
+
+        qualifying += len(useful)
+
+        total += len(results)
+
+        request_rates.append(len(useful) / elapsed)
+
+        # A token rate needs every useful request to report its count
+        counts = [result.output_tokens for result in useful]
+
+        token_rates.append(
+            sum(counts) / elapsed
+            if all(count is not None for count in counts)
+            else None
+        )
+
+    return GoodputStats(
+        ttft_ms=slo.ttft_ms,
+        tpot_ms=slo.tpot_ms,
+        success_floor=slo.success_rate,
+        total_requests=total,
+        qualifying_requests=qualifying,
+        qualifying_rate=(
+            qualifying / total if total else None
+        ),
+        requests_per_second=_stats(request_rates),
+        tokens_per_second=_stats(token_rates),
+        success_gate_met=(
+            success_rate is not None
+            and success_rate >= slo.success_rate
+        ),
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -45,6 +178,9 @@ class GroupSummary:
     latency_mean_ms: MetricStats
     latency_p95_ms: MetricStats
 
+    # Present only when objectives were configured for the sweep
+    goodput: GoodputStats | None = None
+
 
 @dataclass(frozen=True, kw_only=True)
 class MatrixSummary:
@@ -60,6 +196,9 @@ class MatrixSummary:
     successful_requests: int
 
     groups: list[GroupSummary]
+
+    # Objectives echoed at the top level, None when none were configured
+    slo: SloTargets | None = None
 
 
 def _stats(values: list[float | None]) -> MetricStats:
@@ -111,6 +250,8 @@ def summarize_matrix(result: MatrixResult) -> MatrixSummary:
 
     groups = []
 
+    slo = getattr(result.config, "slo", None)
+
     for level in levels:
 
         summaries: list[RequestSummary] = [
@@ -118,9 +259,18 @@ def summarize_matrix(result: MatrixResult) -> MatrixSummary:
             if concurrency == level
         ]
 
+        round_results = [
+            round_ for round_ in result.rounds
+            if round_.round.concurrency == level
+        ]
+
         total = sum(s.total_requests for s in summaries)
 
         successful = sum(s.successful_requests for s in summaries)
+
+        success_rate = (
+            successful / total if total else None
+        )
 
         groups.append(
             GroupSummary(
@@ -129,9 +279,7 @@ def summarize_matrix(result: MatrixResult) -> MatrixSummary:
                 total_requests=total,
                 successful_requests=successful,
                 failed_requests=total - successful,
-                success_rate=(
-                    successful / total if total else None
-                ),
+                success_rate=success_rate,
                 output_tokens_per_second=_stats([
                     s.output_tokens_per_second
                     for s in summaries
@@ -161,6 +309,15 @@ def summarize_matrix(result: MatrixResult) -> MatrixSummary:
                     s.client_duration.p95
                     for s in summaries
                 ]),
+                goodput=(
+                    _goodput(
+                        round_results,
+                        slo,
+                        success_rate,
+                    )
+                    if slo is not None
+                    else None
+                ),
             )
         )
 
@@ -175,4 +332,5 @@ def summarize_matrix(result: MatrixResult) -> MatrixSummary:
             g.successful_requests for g in groups
         ),
         groups=groups,
+        slo=slo,
     )

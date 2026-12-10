@@ -164,6 +164,37 @@ $LASTEXITCODE
 | `--gpu-interval` | 1.0 | 每轮 GPU 采样间隔，单位秒 |
 | `--no-rotate` | 关闭 | 保持每个重复的并发顺序一致 |
 | `--results` | `results` | 结果根目录 |
+| `--ttft-slo` | 不启用 | goodput 目标：可接受的 TTFT 上限，单位毫秒 |
+| `--tpot-slo` | 不启用 | goodput 目标：可接受的 TPOT 上限，单位毫秒/token |
+| `--success-slo` | 0.99 | goodput 的整组成功率门槛 |
+
+### 有效吞吐量 goodput
+
+同时给 `--ttft-slo` 和 `--tpot-slo`，扫描就会额外统计 goodput：**成功且同时满足两个延迟目标的请求**所贡献的吞吐，其余一律不计。
+
+```powershell
+./.venv/Scripts/python.exe -m llm_bench run --concurrency 1,2,4 --repeats 3 --requests 6 --ttft-slo 1000 --tpot-slo 50
+```
+
+| 概念 | 口径 |
+| --- | --- |
+| 原始吞吐 | 所有成功请求的输出 token 数 ÷ 整批墙钟秒数 |
+| goodput | 只统计合格请求的输出 token 数 ÷ 同一批墙钟秒数 |
+| 合格请求 | `success` 且 `ttft ≤ --ttft-slo` 且 `tpot ≤ --tpot-slo`；缺 TTFT 或 TPOT 的请求不算合格 |
+| 成功率门槛 | `--success-slo` 是整组门槛，不是乘数；未达标时 `success_gate_met` 为 `false`，goodput 仍照常给出 |
+
+阈值会写进 `config.json` 与 `summary.json` 的 `slo` 字段，各组另有 `goodput` 对象。**阈值不同结论就不同**，报 goodput 必须连阈值一起给。
+
+本机一次对照（RTX 4060 Laptop，7B-Q4，阈值 TTFT ≤ 1000 ms / TPOT ≤ 50 ms）：
+
+| 场景 | 并发 | 原始吞吐 | goodput | 合格请求 |
+| --- | ---: | ---: | ---: | ---: |
+| 默认 `NUM_PARALLEL=1` | 1 | 23.96 tok/s | 23.96 tok/s | 100% |
+| 默认 `NUM_PARALLEL=1` | 4 | 23.62 tok/s | 3.94 tok/s | 17% |
+| `OLLAMA_NUM_PARALLEL=2` | 1 | 32.91 tok/s | 32.91 tok/s | 100% |
+| `OLLAMA_NUM_PARALLEL=2` | 2 | 62.32 tok/s | 54.82 tok/s | 83% |
+
+同样是"并发 2"，默认配置下 goodput 掉到 1/6，开并行后反而接近线性增长——吞吐没变好不代表并发没用，而是那台机器的服务端没开并行。
 
 ### 把扫描结果画成图
 

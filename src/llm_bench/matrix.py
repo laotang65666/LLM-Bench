@@ -5,7 +5,7 @@ from datetime import datetime
 
 import httpx
 
-from .aggregate import MatrixSummary, summarize_matrix
+from .aggregate import MatrixSummary, SloTargets, summarize_matrix
 from .client import PROVIDERS
 from .environment import (
     EnvironmentSnapshot,
@@ -47,8 +47,29 @@ class MatrixConfig:
     # Rotate the order of concurrency levels between repeats
     rotate: bool = True
 
+    # Optional service objectives, used to compute goodput
+    slo: SloTargets | None = None
+
     def __post_init__(self):
         """Validate the sweep and normalize the concurrency levels."""
+
+        # A dict arrives when a saved config is read back
+        if isinstance(self.slo, dict):
+
+            object.__setattr__(
+                self,
+                "slo",
+                SloTargets(**self.slo),
+            )
+
+        if self.slo is not None and not isinstance(
+            self.slo,
+            SloTargets,
+        ):
+
+            raise ValueError(
+                "slo must be SloTargets or a mapping of its fields"
+            )
 
         for name in ("name", "model", "prompt", "deployment"):
 

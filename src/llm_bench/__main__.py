@@ -4,6 +4,7 @@ from pathlib import Path
 
 import httpx
 
+from .aggregate import SloTargets
 from .compare import format_comparison, load_sweep
 from .matrix import (
     MatrixConfig,
@@ -152,10 +153,47 @@ def build_parser() -> argparse.ArgumentParser:
         help="Release the model first so the next request pays a cold load.",
     )
 
+    parser.add_argument(
+        "--ttft-slo",
+        type=float,
+        default=None,
+        help="Goodput objective: maximum acceptable TTFT in ms.",
+    )
+
+    parser.add_argument(
+        "--tpot-slo",
+        type=float,
+        default=None,
+        help="Goodput objective: maximum acceptable TPOT in ms/token.",
+    )
+
+    parser.add_argument(
+        "--success-slo",
+        type=float,
+        default=0.99,
+        help="Group level success floor for goodput, 0-1.",
+    )
+
     return parser
 
 
 def build_config(args) -> MatrixConfig:
+
+    slo = None
+
+    if args.ttft_slo is not None or args.tpot_slo is not None:
+
+        if args.ttft_slo is None or args.tpot_slo is None:
+
+            raise ValueError(
+                "goodput needs both --ttft-slo and --tpot-slo"
+            )
+
+        slo = SloTargets(
+            ttft_ms=args.ttft_slo,
+            tpot_ms=args.tpot_slo,
+            success_rate=args.success_slo,
+        )
 
     return MatrixConfig(
         name=args.name,
@@ -172,6 +210,7 @@ def build_config(args) -> MatrixConfig:
         timeout_s=args.timeout,
         gpu_interval_s=args.gpu_interval,
         rotate=not args.no_rotate,
+        slo=slo,
     )
 
 
