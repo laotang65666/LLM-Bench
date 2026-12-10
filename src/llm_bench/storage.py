@@ -96,6 +96,9 @@ def _batch_data(batch: BatchResult) -> dict:
 
     return {
         "elapsed_s": batch.elapsed_s,
+        "concurrency": batch.concurrency,
+        "warmup": batch.warmup,
+        "started_at": batch.started_at,
 
         "results": [
             {
@@ -129,6 +132,11 @@ def save_experiment(
         "formal_started_at": result.formal_started_at,
 
         "formal_ended_at": result.formal_ended_at,
+
+        # Comparison context, disclosed when results are diffed
+        "model": result.config.model,
+        "provider": result.config.provider,
+        "deployment": result.config.deployment,
 
         **asdict(result.summary),
     }

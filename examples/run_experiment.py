@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 
 import httpx
@@ -9,6 +10,64 @@ from llm_bench.experiment import (
 
 from llm_bench.storage import save_experiment
 
+# Default service address for each protocol
+DEFAULT_URLS = {
+    "ollama": "http://127.0.0.1:11434",
+    "openai": "http://127.0.0.1:8000",
+}
+
+
+def parse_args():
+
+    parser = argparse.ArgumentParser(
+        description="Run one inference benchmark experiment."
+    )
+
+    parser.add_argument(
+        "--provider",
+        choices=tuple(DEFAULT_URLS),
+        default="ollama",
+        help="Service protocol. openai targets vLLM chat completions.",
+    )
+
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="Service root URL. Defaults to the local port of the provider.",
+    )
+
+    parser.add_argument(
+        "--deployment",
+        default="local",
+        help="Deployment label kept in the results, for example "
+        "host, docker-host or docker-bridge.",
+    )
+
+    parser.add_argument(
+        "--model",
+        default="qwen2.5:7b-instruct-q4_K_M",
+    )
+
+    parser.add_argument(
+        "--requests",
+        type=int,
+        default=6,
+        help="Formal requests in the measured stage.",
+    )
+
+    parser.add_argument("--concurrency", type=int, default=1)
+
+    parser.add_argument("--warmup", type=int, default=1)
+
+    parser.add_argument("--max-tokens", type=int, default=256)
+
+    args = parser.parse_args()
+
+    if args.base_url is None:
+        args.base_url = DEFAULT_URLS[args.provider]
+
+    return args
+
 
 def fmt(value):
     """Format optional numerical metrics."""
@@ -16,16 +75,18 @@ def fmt(value):
     return "N/A" if value is None else f"{value:.2f}"
 
 
-async def main():
+async def main(args):
 
     # Define experiment configuration
     config = ExperimentConfig(
-        model="qwen2.5:7b-instruct-q4_K_M",
+        model=args.model,
         prompt="请用300字左右介绍计算机操作系统的主要功能。",
-        num_requests=6,
-        concurrency=1,
-        warmup_requests=1,
-        max_tokens=256,
+        provider=args.provider,
+        deployment=args.deployment,
+        num_requests=args.requests,
+        concurrency=args.concurrency,
+        warmup_requests=args.warmup,
+        max_tokens=args.max_tokens,
         temperature=0,
         timeout_s=180,
         gpu_interval_s=1.0,
@@ -37,6 +98,9 @@ async def main():
     print("     Inference Performance Benchmark")
     print("=" * 55)
 
+    print(f"Provider: {config.provider}")
+    print(f"Deployment: {config.deployment}")
+    print(f"Service: {args.base_url}")
     print(f"Model: {config.model}")
     print(f"Warmup: {config.warmup_requests}")
     print(f"Formal requests: {config.num_requests}")
@@ -50,7 +114,7 @@ async def main():
 
     # Create HTTP client
     async with httpx.AsyncClient(
-        base_url="http://127.0.0.1:11434",
+        base_url=args.base_url,
         trust_env=False,
     ) as client:
 
@@ -129,4 +193,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(parse_args()))

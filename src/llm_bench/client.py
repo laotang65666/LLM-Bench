@@ -1,11 +1,20 @@
 import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from time import perf_counter
+from urllib.parse import urlsplit
 
 import httpx
 
 from .metrics import Timing, measure_timing
+
+# Inference service protocols supported by this client
+PROVIDERS = ("ollama", "openai")
+
+# Default request paths for each protocol
+OLLAMA_GENERATE_PATH = "/api/generate"
+OPENAI_CHAT_PATH = "/v1/chat/completions"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -35,26 +44,205 @@ class RequestResult:
     prefill_duration_ms: float | None = None
     decode_duration_ms: float | None = None
 
+    # Protocol and timeline metadata
+    provider: str | None = None
+    request_id: int | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+
     @property
     def success(self) -> bool:
         return self.error_type is None
 
+
 def _ms(ns: int | None) -> float | None:
     return None if ns is None else ns / 1_000_000
+
+
+def _now_iso() -> str:
+    """Return the current local time with an explicit UTC offset."""
+
+    return datetime.now().astimezone().isoformat()
+
+
+def completions_path(base_url: str | None = None) -> str:
+    """
+    Return the chat completions path for a service base URL.
+
+    A base URL that already ends with ``/v1`` keeps its own prefix, so the
+    caller may pass either ``http://host:8000`` or ``http://host:8000/v1``.
+    """
+
+    path = urlsplit(base_url or "").path.rstrip("/")
+
+    if path.endswith("/v1"):
+        return "/chat/completions"
+
+    return OPENAI_CHAT_PATH
+
+
+@dataclass
+class _Recorder:
+    """Per-request state shared by the protocol parsers."""
+
+    model: str
+    provider: str
+    start: float
+    started_at: str
+    times: list[float] = field(default_factory=list)
+
+    def elapsed_ms(self) -> float:
+        """Milliseconds since the request was handed to the transport."""
+
+        return (perf_counter() - self.start) * 1000
+
+    def failed(self, reason: str) -> RequestResult:
+        """Build a failure record that keeps the time already spent."""
+
+        return RequestResult(
+            model=self.model,
+            provider=self.provider,
+            timing=measure_timing(self.times, self.elapsed_ms(), None),
+            error_type=reason,
+            text_chunks=len(self.times),
+            last_text_ms=self.times[-1] if self.times else None,
+            started_at=self.started_at,
+            finished_at=_now_iso(),
+        )
+
+    def succeeded(
+        self,
+        *,
+        done_reason: str | None = None,
+        prompt_tokens: int | None = None,
+        cached_tokens: int | None = None,
+        output_tokens: int | None = None,
+        server_duration_ms: float | None = None,
+        load_duration_ms: float | None = None,
+        prefill_duration_ms: float | None = None,
+        decode_duration_ms: float | None = None,
+    ) -> RequestResult:
+        """Build a completion record from the observed stream."""
+
+        return RequestResult(
+            model=self.model,
+            provider=self.provider,
+            timing=measure_timing(
+                self.times,
+                self.elapsed_ms(),
+                output_tokens,
+            ),
+            text_chunks=len(self.times),
+            last_text_ms=self.times[-1] if self.times else None,
+            started_at=self.started_at,
+            finished_at=_now_iso(),
+            done_reason=done_reason,
+            prompt_tokens=prompt_tokens,
+            cached_tokens=cached_tokens,
+            output_tokens=output_tokens,
+            server_duration_ms=server_duration_ms,
+            load_duration_ms=load_duration_ms,
+            prefill_duration_ms=prefill_duration_ms,
+            decode_duration_ms=decode_duration_ms,
+        )
+
 
 async def run_inference(
     client: httpx.AsyncClient,
     *,
     model: str,
     prompt: str,
+    provider: str = "ollama",
     max_tokens: int = 256,
     temperature: float = 0,
     timeout_s: float = 180,
 ) -> RequestResult:
+    """
+    Send one streaming inference request and measure its timing.
+
+    Args:
+        client: Caller-owned asynchronous HTTP client.
+        model: Target model name.
+        prompt: Input prompt.
+        provider: ``ollama`` for the native generate API,
+            ``openai`` for OpenAI-compatible chat completions (vLLM).
+        max_tokens: Maximum output tokens.
+        temperature: Sampling temperature.
+        timeout_s: Timeout for the whole request in seconds.
+
+    Returns:
+        A RequestResult describing the outcome, never a raised
+        transport error. Failed requests keep the elapsed time and
+        any observed first-text latency.
+
+    Raises:
+        ValueError: If the provider is unknown.
+    """
+
+    if provider not in PROVIDERS:
+
+        raise ValueError(
+            f"provider must be one of {PROVIDERS}, got {provider!r}"
+        )
+
+    recorder = _Recorder(
+        model=model,
+        provider=provider,
+        start=perf_counter(),
+        started_at=_now_iso(),
+    )
+
+    try:
+
+        async with asyncio.timeout(timeout_s):
+
+            if provider == "openai":
+
+                return await _openai_stream(
+                    client,
+                    recorder,
+                    prompt=prompt,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    timeout_s=timeout_s,
+                )
+
+            return await _ollama_stream(
+                client,
+                recorder,
+                prompt=prompt,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                timeout_s=timeout_s,
+            )
+
+    except httpx.HTTPStatusError:
+        return recorder.failed("http_error")
+
+    except (TimeoutError, httpx.TimeoutException):
+        return recorder.failed("timeout")
+
+    except httpx.RequestError:
+        return recorder.failed("network_error")
+
+    except json.JSONDecodeError:
+        return recorder.failed("invalid_response")
+
+
+async def _ollama_stream(
+    client: httpx.AsyncClient,
+    recorder: _Recorder,
+    *,
+    prompt: str,
+    max_tokens: int,
+    temperature: float,
+    timeout_s: float,
+) -> RequestResult:
+    """Parse one Ollama native generate stream."""
 
     # Build request payload
     payload = {
-        "model": model,
+        "model": recorder.model,
         "prompt": prompt,
         "stream": True,
         "options": {
@@ -63,97 +251,191 @@ async def run_inference(
         },
     }
 
-    # Initialize timing
-    times = []
-    start = perf_counter()
+    async with client.stream(
+        "POST",
+        OLLAMA_GENERATE_PATH,
+        json=payload,
+        timeout=timeout_s,
+    ) as response:
 
-    # Build a failed request result
-    def failed(reason):
-        elapsed = (perf_counter() - start) * 1000
+        response.raise_for_status()
 
-        return RequestResult(
-            model=model,
-            timing=measure_timing(times, elapsed, None),
-            error_type=reason,
-            text_chunks=len(times),
-            last_text_ms=times[-1] if times else None,
-        )
+        # Read streaming response
+        async for line in response.aiter_lines():
 
-    try:
-        async with asyncio.timeout(timeout_s):
+            if not line.strip():
+                continue
 
-            async with client.stream(
-                "POST",
-                "/api/generate",
-                json=payload,
-                timeout=timeout_s,
-            ) as response:
+            ms = recorder.elapsed_ms()
 
-                response.raise_for_status()
+            chunk = json.loads(line)
 
-                # Read streaming response
-                async for line in response.aiter_lines():
+            if not isinstance(chunk, dict):
+                return recorder.failed("invalid_response")
 
-                    if not line.strip():
-                        continue
+            if "error" in chunk:
+                return recorder.failed("stream_error")
 
-                    ms = (perf_counter() - start) * 1000
+            # Record non-empty text arrival time
+            if chunk.get("response"):
+                recorder.times.append(ms)
 
-                    chunk = json.loads(line)
+            # Process final response
+            if chunk.get("done") is True:
 
-                    if not isinstance(chunk, dict):
-                        return failed("invalid_response")
+                if not recorder.times:
+                    return recorder.failed("empty_response")
 
-                    if "error" in chunk:
-                        return failed("stream_error")
+                tokens = chunk.get("eval_count")
 
-                    # Record non-empty text arrival time
-                    if chunk.get("response"):
-                        times.append(ms)
+                return recorder.succeeded(
+                    done_reason=chunk.get("done_reason"),
+                    prompt_tokens=chunk.get("prompt_eval_count"),
+                    cached_tokens=chunk.get(
+                        "prompt_eval_cached_count"
+                    ),
+                    output_tokens=tokens,
+                    server_duration_ms=_ms(
+                        chunk.get("total_duration")
+                    ),
+                    load_duration_ms=_ms(
+                        chunk.get("load_duration")
+                    ),
+                    prefill_duration_ms=_ms(
+                        chunk.get("prompt_eval_duration")
+                    ),
+                    decode_duration_ms=_ms(
+                        chunk.get("eval_duration")
+                    ),
+                )
 
-                    # Process final response
-                    if chunk.get("done") is True:
+        return recorder.failed("incomplete_stream")
 
-                        if not times:
-                            return failed("empty_response")
 
-                        tokens = chunk.get("eval_count")
+async def _openai_stream(
+    client: httpx.AsyncClient,
+    recorder: _Recorder,
+    *,
+    prompt: str,
+    max_tokens: int,
+    temperature: float,
+    timeout_s: float,
+) -> RequestResult:
+    """Parse one OpenAI-compatible chat completions stream."""
 
-                        return RequestResult(
-                            model=model,
-                            timing=measure_timing(times, ms, tokens),
-                            text_chunks=len(times),
-                            last_text_ms=times[-1],
-                            done_reason=chunk.get("done_reason"),
-                            prompt_tokens=chunk.get("prompt_eval_count"),
-                            cached_tokens=chunk.get(
-                                "prompt_eval_cached_count"
-                            ),
-                            output_tokens=tokens,
-                            server_duration_ms=_ms(
-                                chunk.get("total_duration")
-                            ),
-                            load_duration_ms=_ms(
-                                chunk.get("load_duration")
-                            ),
-                            prefill_duration_ms=_ms(
-                                chunk.get("prompt_eval_duration")
-                            ),
-                            decode_duration_ms=_ms(
-                                chunk.get("eval_duration")
-                            ),
-                        )
+    # Build request payload
+    payload = {
+        "model": recorder.model,
+        "messages": [
+            {
+                "role": "user",
+                "content": prompt,
+            }
+        ],
+        "stream": True,
+        "stream_options": {
+            "include_usage": True,
+        },
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
 
-                return failed("incomplete_stream")
+    path = completions_path(str(client.base_url))
 
-    except httpx.HTTPStatusError:
-        return failed("http_error")
+    # Usage may arrive in a separate final chunk
+    usage: dict = {}
 
-    except (TimeoutError, httpx.TimeoutException):
-        return failed("timeout")
+    # Completion markers, either of which ends the measured stream
+    done_reason = None
+    done_marker = False
 
-    except httpx.RequestError:
-        return failed("network_error")
+    async with client.stream(
+        "POST",
+        path,
+        json=payload,
+        timeout=timeout_s,
+    ) as response:
 
-    except json.JSONDecodeError:
-        return failed("invalid_response")
+        response.raise_for_status()
+
+        async for raw_line in response.aiter_lines():
+
+            line = raw_line.strip()
+
+            # Skip empty lines and SSE comments such as ": ping"
+            if not line or line.startswith(":"):
+                continue
+
+            # Strip the SSE data prefix
+            if line.startswith("data:"):
+                line = line[len("data:"):].strip()
+
+            # Terminal marker of the stream
+            if line == "[DONE]":
+                done_marker = True
+                break
+
+            ms = recorder.elapsed_ms()
+
+            chunk = json.loads(line)
+
+            if not isinstance(chunk, dict):
+                return recorder.failed("invalid_response")
+
+            if "error" in chunk:
+                return recorder.failed("stream_error")
+
+            # Accumulate usage reported by the server
+            if isinstance(chunk.get("usage"), dict):
+                usage = chunk["usage"]
+
+            choices = chunk.get("choices")
+
+            # Usage-only chunks carry no choices
+            if choices is None:
+                continue
+
+            if not isinstance(choices, list):
+                return recorder.failed("invalid_response")
+
+            if not choices:
+                continue
+
+            choice = choices[0]
+
+            if not isinstance(choice, dict):
+                return recorder.failed("invalid_response")
+
+            # Streaming servers use delta, single-body servers use message
+            delta = choice.get("delta") or {}
+            message = choice.get("message") or {}
+
+            text = delta.get("content") or message.get("content")
+
+            if text:
+                recorder.times.append(ms)
+
+            if choice.get("finish_reason"):
+                done_reason = choice["finish_reason"]
+
+    # A missing completion marker means the stream ended early
+    if not done_marker and done_reason is None:
+        return recorder.failed("incomplete_stream")
+
+    if not recorder.times:
+        return recorder.failed("empty_response")
+
+    # Cached prompt tokens are reported under one of two shapes
+    details = usage.get("prompt_tokens_details") or {}
+
+    cached_tokens = details.get("cached_tokens")
+
+    if cached_tokens is None:
+        cached_tokens = usage.get("cached_tokens")
+
+    return recorder.succeeded(
+        done_reason=done_reason,
+        prompt_tokens=usage.get("prompt_tokens"),
+        cached_tokens=cached_tokens,
+        output_tokens=usage.get("completion_tokens"),
+    )

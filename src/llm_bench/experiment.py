@@ -6,6 +6,7 @@ from datetime import datetime
 
 import httpx
 
+from .client import PROVIDERS
 from .monitoring.models import GPUSample
 from .monitoring.monitor import monitor_gpu
 from .runner import BatchResult, run_batch
@@ -18,6 +19,10 @@ class ExperimentConfig:
     # Model and input
     model: str
     prompt: str
+
+    # Target service and deployment label
+    provider: str = "ollama"
+    deployment: str = "local"
 
     # Workload settings
     num_requests: int = 6
@@ -40,6 +45,20 @@ class ExperimentConfig:
 
             raise ValueError(
                 "model and prompt must not be blank"
+            )
+
+        # Validate the target service protocol
+        if self.provider not in PROVIDERS:
+
+            raise ValueError(
+                f"provider must be one of {PROVIDERS}"
+            )
+
+        # Validate the deployment label used in comparisons
+        if not self.deployment.strip():
+
+            raise ValueError(
+                "deployment must not be blank"
             )
 
         # Validate integer settings
@@ -128,6 +147,7 @@ async def run_experiment(
     async def batch(
         count: int,
         limit: int,
+        warmup: bool = False,
     ) -> BatchResult:
 
         return await run_batch(
@@ -135,6 +155,8 @@ async def run_experiment(
             model=config.model,
             prompts=[config.prompt] * count,
             concurrency=limit,
+            provider=config.provider,
+            warmup=warmup,
             max_tokens=config.max_tokens,
             temperature=config.temperature,
             timeout_s=config.timeout_s,
@@ -161,6 +183,7 @@ async def run_experiment(
             warmup = await batch(
                 config.warmup_requests,
                 1,
+                warmup=True,
             )
 
             # Abort if warmup failed

@@ -217,3 +217,93 @@ def test_run_batch_partial_failure():
         "B": "timeout",
         "D": "http_error",
     }
+
+
+def test_batch_metadata():
+
+    def handler(request):
+
+        return httpx.Response(
+            200,
+            json={
+                "response": "OK",
+                "done": True,
+                "eval_count": 1,
+            },
+        )
+
+    async def run():
+
+        async with httpx.AsyncClient(
+            base_url="http://test.invalid",
+            transport=httpx.MockTransport(handler),
+        ) as client:
+
+            return await run_batch(
+                client=client,
+                model="demo",
+                prompts=["A", "B", "C"],
+                concurrency=2,
+                warmup=True,
+            )
+
+    batch = asyncio.run(run())
+
+    # Batch context is recorded for later comparison
+    assert batch.concurrency == 2
+
+    assert batch.warmup is True
+
+    assert batch.started_at is not None
+
+    # Each record keeps the position it was dispatched with
+    assert [
+        r.request_id for r in batch.results
+    ] == [0, 1, 2]
+
+    # Per-request wall clock supports aligning GPU samples
+    assert all(r.started_at for r in batch.results)
+
+    assert all(r.finished_at for r in batch.results)
+
+    assert all(r.provider == "ollama" for r in batch.results)
+
+
+def test_batch_openai_provider():
+
+    stream = (
+        'data: {"choices": [{"delta": {"content": "A"}}]}\n'
+        'data: {"choices": [{"delta": {}, "finish_reason": "stop"}],'
+        ' "usage": {"prompt_tokens": 3, "completion_tokens": 1}}\n'
+        'data: [DONE]\n'
+    )
+
+    def handler(request):
+
+        # The adapter must switch protocol, not just payload fields
+        assert request.url.path == "/v1/chat/completions"
+
+        return httpx.Response(200, text=stream)
+
+    async def run():
+
+        async with httpx.AsyncClient(
+            base_url="http://test.invalid",
+            transport=httpx.MockTransport(handler),
+        ) as client:
+
+            return await run_batch(
+                client=client,
+                model="demo",
+                prompts=["A", "B"],
+                concurrency=2,
+                provider="openai",
+            )
+
+    batch = asyncio.run(run())
+
+    assert [r.success for r in batch.results] == [True, True]
+
+    assert [r.output_tokens for r in batch.results] == [1, 1]
+
+    assert all(r.provider == "openai" for r in batch.results)

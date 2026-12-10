@@ -98,6 +98,29 @@ $LASTEXITCODE
 
 完整示例先启动 GPU 监控，再执行预热和正式测试。预热失败会中止实验，本次不会生成完整报告。正式请求出现可记录的失败时，示例先保存结果，再以退出码 1 结束。全部成功且保存完成时退出码为 0。
 
+### 换成 vLLM 或其他 OpenAI 兼容服务
+
+同一入口可以切换协议。`openai` 走 `/v1/chat/completions` 流式接口，适用于 vLLM 以及 Ollama 提供的兼容层。
+
+```powershell
+./.venv/Scripts/python.exe ./examples/run_experiment.py --provider openai --base-url http://127.0.0.1:8000 --deployment docker-bridge
+```
+
+`--base-url` 带不带 `/v1` 都可以：以 `/v1` 结尾时只追加 `/chat/completions`，否则补全 `/v1/chat/completions`。`--deployment` 是写入 `config.json` 和 `summary.json` 的部署标签，做宿主机与容器对比时用它区分，建议统一使用 `host`、`docker-host`、`docker-bridge`。
+
+| 命令行参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--provider` | `ollama` | `ollama` 原生 generate 接口，或 `openai` 兼容 chat completions 接口 |
+| `--base-url` | 按协议取本地端口 | Ollama 为 `http://127.0.0.1:11434`，OpenAI 兼容为 `http://127.0.0.1:8000` |
+| `--deployment` | `local` | 部署标签，对照实验必须显式填写 |
+| `--model` | `qwen2.5:7b-instruct-q4_K_M` | 服务端模型名称 |
+| `--requests` | 6 | 正式请求数 |
+| `--concurrency` | 1 | 客户端并发上限 |
+| `--warmup` | 1 | 串行预热次数，设为 0 跳过 |
+| `--max-tokens` | 256 | 输出上限 |
+
+两条协议记录同一套客户端指标，差别在服务端字段：Ollama 会返回加载、输入处理和输出生成耗时，OpenAI 兼容接口通常不提供，对应字段留 `null`。token 计数取自服务端 `usage`，缓存命中取 `prompt_tokens_details.cached_tokens`，缺失留空、真实的 0 保留为 0。
+
 ## 查看实验结果
 
 完整示例每次保存时都会在 `results/` 下新建独立目录。目录名中的时间对应创建目录的时刻。分析正式阶段时请使用 `summary.json` 中的起止时间。
@@ -132,6 +155,8 @@ Import-Csv "$dir/gpu.csv" | Select-Object -First 5 |
 | 字段 | 计算口径 |
 | --- | --- |
 | `success_rate` | 正式成功数除以正式请求总数。1.0 表示 100%。 |
+| `provider`、`deployment` | 本次实验使用的协议和部署标签。比较任意两组结果前先核对这些字段。 |
+| `formal_started_at`、`formal_ended_at` | 正式阶段的起止时刻，带时区。GPU 采样按这两个时刻筛选。 |
 | `elapsed_s` | 从第一个正式请求开始执行到最后一个结束的实际时长，包含失败请求占用的时间。 |
 | `requests_per_second` | 正式成功数除以 `elapsed_s`，单位为请求/秒。 |
 | `output_tokens_per_second` | 成功请求的输出 token 总数除以 `elapsed_s`。任一成功请求缺少输出计数时返回 `null`。 |

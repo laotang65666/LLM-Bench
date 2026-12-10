@@ -236,3 +236,115 @@ def test_run_experiment(
 
     # Monitoring must stop in all cases
     assert stopped == [True]
+
+
+@pytest.mark.parametrize(
+    "name, value, expected",
+    [
+        ("provider", "transformers", "ollama|openai"),
+        ("deployment", "   ", "deployment"),
+    ],
+)
+def test_invalid_target_config(name, value, expected):
+
+    with pytest.raises(ValueError, match=expected):
+
+        ExperimentConfig(
+            model="demo",
+            prompt="test",
+            **{name: value},
+        )
+
+
+def test_config_records_deployment():
+
+    config = ExperimentConfig(
+        model="demo",
+        prompt="test",
+        provider="openai",
+        deployment="docker-bridge",
+    )
+
+    # Round-trip keeps the labels a comparison report has to disclose
+    data = json.loads(json.dumps(asdict(config)))
+
+    assert ExperimentConfig(**data) == config
+
+    assert data["provider"] == "openai"
+
+    assert data["deployment"] == "docker-bridge"
+
+
+def test_run_experiment_openai(monkeypatch):
+
+    paths = []
+
+    stream = (
+        'data: {"choices": [{"delta": {"content": "A"}}]}\n'
+        'data: {"choices": [{"delta": {}, "finish_reason": "stop"}],'
+        ' "usage": {"prompt_tokens": 3, "completion_tokens": 1}}\n'
+        'data: [DONE]\n'
+    )
+
+    async def fake_monitor(stop, interval_s):
+
+        await stop.wait()
+
+        return []
+
+    monkeypatch.setattr(
+        "llm_bench.experiment.monitor_gpu",
+        fake_monitor,
+    )
+
+    def handler(request):
+
+        paths.append(request.url.path)
+
+        return httpx.Response(200, text=stream)
+
+    async def run():
+
+        config = ExperimentConfig(
+            model="demo",
+            prompt="test",
+            provider="openai",
+            deployment="docker-host",
+            num_requests=2,
+            concurrency=2,
+            warmup_requests=1,
+        )
+
+        async with httpx.AsyncClient(
+            base_url="http://test.invalid",
+            transport=httpx.MockTransport(handler),
+        ) as client:
+
+            return await run_experiment(client, config)
+
+    result = asyncio.run(run())
+
+    # Every request, including the warmup, used the OpenAI path
+    assert paths == ["/v1/chat/completions"] * 3
+
+    assert result.config.provider == "openai"
+
+    assert result.config.deployment == "docker-host"
+
+    # Warmup stays excluded from the formal summary but keeps its label
+    assert result.warmup is not None
+
+    assert result.warmup.warmup is True
+
+    assert result.warmup.concurrency == 1
+
+    assert result.formal.warmup is False
+
+    assert result.summary.total_requests == 2
+
+    assert result.summary.successful_requests == 2
+
+    # Throughput uses the measured wall clock of the formal stage
+    assert result.summary.output_tokens_per_second == pytest.approx(
+        2 / result.formal.elapsed_s
+    )
