@@ -301,6 +301,16 @@ python -m pip install -e ".[test,api,yaml]"
 
 `compare` 只接受 `sweep_*` 目录。单轮实验目录（`experiment_*`）没有按并发度分组，传进去会直接报错，而不是安静地输出一张空表。
 
+## 一条命令启动
+
+Windows 双击仓库根目录的 `start.cmd`，或者：
+
+```powershell
+./.venv/Scripts/python.exe -m llm_bench launch
+```
+
+它会检查并用（或启动）推理服务，起界面，自动打开浏览器，按 `Ctrl+C` 时只关掉自己起的进程。常用开关：`--models-dir`（权重目录）、`--parallel`（`OLLAMA_NUM_PARALLEL`）、`--port`、`--no-ollama`、`--no-browser`。启动横幅会列出服务里现有的模型，缺模型时直接警告。
+
 ## 用 HTTP 接口跑
 
 CLI 能做的事，服务端也能做，两者共用同一套核心。装上接口依赖后启动：

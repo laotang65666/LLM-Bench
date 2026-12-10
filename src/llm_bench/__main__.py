@@ -60,9 +60,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "action",
-        choices=("preview", "run", "compare", "startup", "serve"),
-        help="preview the planned rounds, execute them, compare saved "
-        "sweeps, measure startup, or serve the HTTP API",
+        choices=(
+            "launch",
+            "serve",
+            "preview",
+            "run",
+            "startup",
+            "compare",
+        ),
+        help="launch starts the service and the interface together; the "
+        "rest do one job each",
     )
 
     parser.add_argument(
@@ -205,8 +212,45 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--port",
         type=int,
-        default=8000,
-        help="Bind port for the serve action.",
+        default=8123,
+        help="Bind port for the interface.",
+    )
+
+    parser.add_argument(
+        "--ollama-port",
+        type=int,
+        default=11434,
+        dest="ollama_port",
+        help="Port the inference service listens on.",
+    )
+
+    parser.add_argument(
+        "--models-dir",
+        default=None,
+        dest="models_dir",
+        help="OLLAMA_MODELS to give a service this command starts, for "
+        "example E:/LLM-Lab/models/ollama.",
+    )
+
+    parser.add_argument(
+        "--parallel",
+        type=int,
+        default=None,
+        help="OLLAMA_NUM_PARALLEL for a service this command starts.",
+    )
+
+    parser.add_argument(
+        "--no-ollama",
+        action="store_true",
+        dest="no_ollama",
+        help="Never start the inference service yourself.",
+    )
+
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        dest="no_browser",
+        help="Do not open a browser window.",
     )
 
     return parser
@@ -356,6 +400,10 @@ def main(argv=None) -> int:
 
         return serve(args)
 
+    if args.action == "launch":
+
+        return run_launch(args)
+
     try:
 
         config = build_config(args)
@@ -373,6 +421,50 @@ def main(argv=None) -> int:
     asyncio.run(run(args, config))
 
     return 0
+
+
+def run_launch(args) -> int:
+    """Start the service and the interface together."""
+
+    try:
+
+        import uvicorn  # noqa: F401
+
+    except ImportError:
+
+        raise SystemExit(
+            'launch needs extra packages: pip install -e ".[api]"'
+        ) from None
+
+    from .api import create_app
+    from .launcher import LauncherConfig, launch
+
+    results_dir = Path(args.results)
+
+    config = LauncherConfig(
+        host=args.host,
+        port=args.port,
+        ollama_port=args.ollama_port,
+        models_dir=Path(args.models_dir) if args.models_dir else None,
+        parallel=args.parallel,
+        start_ollama=not args.no_ollama,
+        model=args.model,
+        open_browser=not args.no_browser,
+        results_dir=results_dir,
+    )
+
+    app = create_app(results_dir=results_dir)
+
+    def serve():
+
+        uvicorn.run(
+            app,
+            host=args.host,
+            port=args.port,
+            log_level="warning",
+        )
+
+    return launch(config, serve=serve)
 
 
 def serve(args) -> int:
