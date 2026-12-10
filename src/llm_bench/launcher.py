@@ -13,7 +13,7 @@ import subprocess
 import threading
 import time
 import webbrowser
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import httpx
@@ -148,6 +148,20 @@ def _open_later(url: str, delay: float = 1.5) -> None:
     timer.start()
 
 
+def models_dir_from_env() -> Path | None:
+    """Where the weights are, when the shell already says so."""
+
+    for name in ("LLM_BENCH_MODELS", "OLLAMA_MODELS"):
+
+        value = os.environ.get(name)
+
+        if value and Path(value).is_dir():
+
+            return Path(value)
+
+    return None
+
+
 def announce(config: LauncherConfig, models: list[str] | None) -> None:
     """Print the few things the user has to know before filling the form."""
 
@@ -213,6 +227,22 @@ def launch(
     """
 
     child: subprocess.Popen | None = None
+
+    # Binding twice is the classic second-launch failure; say it plainly
+    # instead of letting uvicorn fail with a raw errno.
+    if port_open(config.host, config.port):
+
+        print(
+            f"{config.host}:{config.port} 已经有服务在跑。"
+            "关掉那个窗口，或用 --port 换一个端口。"
+        )
+
+        return 2
+
+    # An environment variable is a reasonable default for the weights
+    if config.models_dir is None:
+
+        config = replace(config, models_dir=models_dir_from_env())
 
     if config.start_ollama and not port_open(config.ollama_host, config.ollama_port):
 

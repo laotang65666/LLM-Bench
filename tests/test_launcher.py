@@ -143,3 +143,39 @@ def test_announce_warns_about_an_empty_service(capsys):
     announce(make_config(), [])
 
     assert "一个模型都没有" in capsys.readouterr().out
+
+def test_launch_refuses_a_busy_port(capsys):
+
+    with socket.socket() as listener:
+
+        listener.bind(("127.0.0.1", 0))
+
+        listener.listen(1)
+
+        port = listener.getsockname()[1]
+
+        code = launch(
+            make_config(port=port),
+            serve=lambda: (_ for _ in ()).throw(AssertionError("must not serve")),
+            open_url=lambda url: None,
+        )
+
+    assert code == 2
+
+    assert "已经有服务在跑" in capsys.readouterr().out
+
+
+def test_models_dir_comes_from_the_environment(monkeypatch, tmp_path):
+
+    from llm_bench.launcher import models_dir_from_env
+
+    monkeypatch.delenv("LLM_BENCH_MODELS", raising=False)
+
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path))
+
+    assert models_dir_from_env() == tmp_path
+
+    # A path that does not exist is not a usable default
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "missing"))
+
+    assert models_dir_from_env() is None
