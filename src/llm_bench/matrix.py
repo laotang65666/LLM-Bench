@@ -290,6 +290,9 @@ def plan_text(config: MatrixConfig) -> str:
 async def run_matrix(
     client: httpx.AsyncClient,
     config: MatrixConfig,
+    *,
+    progress=None,
+    stop: asyncio.Event | None = None,
 ) -> MatrixResult:
     """
     Execute every planned round in order.
@@ -297,6 +300,12 @@ async def run_matrix(
     Each round samples the GPU separately, so the resulting samples can be
     attributed to the round that produced them. A warmup failure aborts the
     sweep; a formal failure is recorded and the sweep continues.
+
+    Args:
+        progress: Called as ``progress(done, total)`` after every round, so a
+            caller can report how far the sweep has got.
+        stop: When set, no further round is started. Rounds already finished
+            are kept, which is what a cancelled run should return.
     """
 
     started_at = datetime.now().astimezone().isoformat()
@@ -306,13 +315,23 @@ async def run_matrix(
         await probe_service(client, config.provider)
     )
 
+    planned = plan_rounds(config)
+
     results = []
 
-    for round_ in plan_rounds(config):
+    for round_ in planned:
+
+        if stop is not None and stop.is_set():
+
+            break
 
         results.append(
             await _run_round(client, config, round_)
         )
+
+        if progress is not None:
+
+            progress(len(results), len(planned))
 
     # Capture again so a mid-sweep change becomes visible
     environment_end = capture_environment(

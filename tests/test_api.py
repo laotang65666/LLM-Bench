@@ -1,0 +1,409 @@
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from llm_bench.api import create_app
+from llm_bench.store import RunStore
+
+
+MODEL = "qwen2.5:7b"
+
+
+class Stream(httpx.AsyncByteStream):
+    def __init__(self, delay):
+
+        self.delay = delay
+
+    async def __aiter__(self):
+
+        if self.delay:
+
+            await asyncio.sleep(self.delay)
+
+        yield b'{"response":"A","done":false}\n'
+
+        yield (
+            b'{"response":"B","done":true,"eval_count":2,'
+            b'"prompt_eval_count":3,"load_duration":0,'
+            b'"total_duration":2000000,"prompt_eval_duration":1000000,'
+            b'"eval_duration":900000}\n'
+        )
+
+
+def make_handler(delay=0.0):
+
+    calls = {"n": 0}
+
+    def handler(request):
+
+        path = request.url.path
+
+        if path == "/api/tags":
+
+            return httpx.Response(200, json={"models": [{"name": MODEL}]})
+
+        if path == "/api/ps":
+
+            return httpx.Response(200, json={"models": [{"name": MODEL}]})
+
+        calls["n"] += 1
+
+        return httpx.Response(200, stream=Stream(delay))
+
+    return handler
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+
+    # Keep the tests off the real GPU and the real machine probes
+    monkeypatch.setattr(
+        "llm_bench.matrix.capture_environment",
+        lambda service=None: None,
+    )
+
+    monkeypatch.setattr(
+        "llm_bench.startup.capture_environment",
+        lambda service=None: None,
+    )
+
+    handler = make_handler()
+
+    return create_app(
+        results_dir=tmp_path / "results",
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(handler),
+        ),
+    )
+
+
+async def call(app, method, path, **kwargs):
+
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+
+        return await client.request(method, path, **kwargs)
+
+
+async def wait_for(app, run_id, statuses, timeout=5.0):
+
+    deadline = asyncio.get_running_loop().time() + timeout
+
+    while asyncio.get_running_loop().time() < deadline:
+
+        response = await call(app, "GET", f"/runs/{run_id}")
+
+        if response.json()["status"] in statuses:
+
+            return response.json()
+
+        await asyncio.sleep(0.02)
+
+    raise AssertionError(
+        f"run {run_id} never reached {statuses}: "
+        f"{response.json()['status']}"
+    )
+
+
+def sweep_config(**overrides):
+
+    data = {
+        "name": "api-test",
+        "model": MODEL,
+        "prompt": "hello",
+        "concurrency": (1,),
+        "repeats": 1,
+        "requests_per_round": 1,
+        "warmup_per_round": 0,
+        "gpu_interval_s": 60.0,
+    }
+
+    data.update(overrides)
+
+    return data
+
+
+def test_create_and_complete_sweep(app, tmp_path):
+
+    async def run():
+
+        response = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(),
+                "base_url": "http://stub",
+            },
+        )
+
+        assert response.status_code == 201
+
+        created = response.json()
+
+        assert created["status"] in ("queued", "running")
+
+        done = await wait_for(app, created["id"], {"completed"})
+
+        summary = await call(app, "GET", f"/runs/{created['id']}/summary")
+
+        return created, done, summary
+
+    created, done, summary = asyncio.run(run())
+
+    assert done["rounds_done"] == 1
+
+    assert done["rounds_total"] == 1
+
+    assert Path(done["folder"]).is_dir()
+
+    body = summary.json()
+
+    assert body["groups"][0]["concurrency"] == 1
+
+    assert body["total_requests"] == 1
+
+    # The run folder holds the usual sweep artifacts
+    folder = Path(done["folder"])
+
+    for name in ("config.json", "rounds.json", "summary.json", "gpu.csv"):
+
+        assert (folder / name).is_file()
+
+
+def test_invalid_config_is_rejected(app):
+
+    async def run():
+
+        return await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(concurrency=()),
+                "base_url": "http://stub",
+            },
+        )
+
+    response = asyncio.run(run())
+
+    assert response.status_code == 422
+
+    assert "concurrency" in response.json()["detail"]
+
+
+def test_one_run_at_a_time(app, tmp_path, monkeypatch):
+
+    monkeypatch.setattr(
+        app.state,
+        "client_factory",
+        lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(make_handler(delay=0.2)),
+        ),
+    )
+
+    async def run():
+
+        first = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(),
+                "base_url": "http://stub",
+            },
+        )
+
+        second = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(),
+                "base_url": "http://stub",
+            },
+        )
+
+        run_id = first.json()["id"]
+
+        await call(app, "POST", f"/runs/{run_id}/stop")
+
+        return second, await wait_for(app, run_id, {"cancelled", "completed"})
+
+    second, finished = asyncio.run(run())
+
+    assert second.status_code == 409
+
+    # Only one round was planned, so stopping either cancels or lets it finish
+    assert finished["status"] in ("cancelled", "completed")
+
+
+def test_stop_keeps_partial_results(app, tmp_path, monkeypatch):
+
+    monkeypatch.setattr(
+        app.state,
+        "client_factory",
+        lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(make_handler(delay=0.1)),
+        ),
+    )
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(repeats=6),
+                "base_url": "http://stub",
+            },
+        )
+
+        run_id = created.json()["id"]
+
+        await asyncio.sleep(0.25)
+
+        stopped = await call(app, "POST", f"/runs/{run_id}/stop")
+
+        assert stopped.status_code == 200
+
+        return await wait_for(app, run_id, {"cancelled", "completed"})
+
+    finished = asyncio.run(run())
+
+    assert finished["status"] == "cancelled"
+
+    assert 0 < finished["rounds_done"] < finished["rounds_total"]
+
+    # Partial results are still written to disk
+    folder = Path(finished["folder"])
+
+    rounds = json.loads(
+        (folder / "rounds.json").read_text(encoding="utf-8")
+    )
+
+    assert len(rounds["rounds"]) == finished["rounds_done"]
+
+
+def test_startup_run(app):
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "startup",
+                "config": {
+                    "model": MODEL,
+                    "prompt": "hello",
+                    "poll_interval_s": 0.01,
+                    "ready_timeout_s": 1.0,
+                },
+                "base_url": "http://stub",
+            },
+        )
+
+        assert created.status_code == 201
+
+        done = await wait_for(app, created.json()["id"], {"completed"})
+
+        summary = await call(
+            app,
+            "GET",
+            f"/runs/{created.json()['id']}/summary",
+        )
+
+        return done, summary
+
+    done, summary = asyncio.run(run())
+
+    body = summary.json()
+
+    assert body["cold"] is False
+
+    assert body["load_ms"] == 0.0
+
+    assert Path(done["folder"], "startup.json").is_file()
+
+
+def test_unknown_run(app):
+
+    async def run():
+
+        return await call(app, "GET", "/runs/does-not-exist")
+
+    assert asyncio.run(run()).status_code == 404
+
+
+def test_list_runs(app):
+
+    async def run():
+
+        await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(),
+                "base_url": "http://stub",
+            },
+        )
+
+        listing = await call(app, "GET", "/runs")
+
+        return listing.json()
+
+    runs = asyncio.run(run())
+
+    assert len(runs) == 1
+
+    assert runs[0]["kind"] == "sweep"
+
+
+def test_store_round_trip(tmp_path):
+
+    store = RunStore(tmp_path / "runs.db")
+
+    run_id = store.create(
+        kind="sweep",
+        name="demo",
+        config={"model": MODEL},
+        base_url="http://stub",
+        rounds_total=4,
+    )
+
+    assert store.get(run_id)["status"] == "queued"
+
+    assert store.active()["id"] == run_id
+
+    store.update(run_id, status="completed", rounds_done=4)
+
+    assert store.get(run_id)["rounds_done"] == 4
+
+    assert store.active() is None
+
+    # Unknown columns are ignored rather than executed
+    store.update(run_id, not_a_column=1)
+
+    assert store.get(run_id)["rounds_done"] == 4
+
+    assert store.recent()[0]["id"] == run_id

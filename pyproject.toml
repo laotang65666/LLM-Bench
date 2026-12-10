@@ -22,5 +22,11 @@ monitor = [
     "psutil",
 ]
 
+# HTTP API and its server
+api = [
+    "fastapi",
+    "uvicorn",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]

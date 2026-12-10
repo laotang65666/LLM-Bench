@@ -55,9 +55,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "action",
-        choices=("preview", "run", "compare", "startup"),
+        choices=("preview", "run", "compare", "startup", "serve"),
         help="preview the planned rounds, execute them, compare saved "
-        "sweeps, or measure how long the service takes to start",
+        "sweeps, measure startup, or serve the HTTP API",
     )
 
     parser.add_argument(
@@ -184,6 +184,19 @@ def build_parser() -> argparse.ArgumentParser:
         "concurrency means queueing or batching.",
     )
 
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind address for the serve action.",
+    )
+
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Bind port for the serve action.",
+    )
+
     return parser
 
 
@@ -304,6 +317,10 @@ def main(argv=None) -> int:
 
         return run_startup(args)
 
+    if args.action == "serve":
+
+        return serve(args)
+
     try:
 
         config = build_config(args)
@@ -319,6 +336,28 @@ def main(argv=None) -> int:
         return 0
 
     asyncio.run(run(args, config))
+
+    return 0
+
+
+def serve(args) -> int:
+    """Run the HTTP API with uvicorn."""
+
+    try:
+
+        import uvicorn
+
+    except ImportError:
+
+        raise SystemExit(
+            'the API needs extra packages: pip install -e ".[api]"'
+        ) from None
+
+    from .api import create_app
+
+    app = create_app(results_dir=Path(args.results))
+
+    uvicorn.run(app, host=args.host, port=args.port)
 
     return 0
 

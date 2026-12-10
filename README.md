@@ -234,6 +234,47 @@ $LASTEXITCODE
 
 `compare` 只接受 `sweep_*` 目录。单轮实验目录（`experiment_*`）没有按并发度分组，传进去会直接报错，而不是安静地输出一张空表。
 
+## 用 HTTP 接口跑
+
+CLI 能做的事，服务端也能做，两者共用同一套核心。装上接口依赖后启动：
+
+```powershell
+python -m pip install -e ".[test,api]"
+./.venv/Scripts/python.exe -m llm_bench serve --port 8123
+```
+
+| 接口 | 作用 |
+| --- | --- |
+| `POST /runs` | 提交一次扫描或启动测量，立即返回任务 id 并开始执行 |
+| `GET /runs` | 最近的任务列表，新的在前 |
+| `GET /runs/{id}` | 单个任务的状态、进度（`rounds_done` / `rounds_total`）与产物目录 |
+| `POST /runs/{id}/stop` | 请求停止；当前轮跑完才停，已完成的结果保留 |
+| `GET /runs/{id}/summary` | 读回该任务保存的 `summary.json` 或 `startup.json` |
+
+提交示例：
+
+```powershell
+$body = @{
+  kind = "sweep"
+  base_url = "http://127.0.0.1:11434"
+  config = @{
+    name = "api-run"; model = "qwen2.5:7b-instruct-q4_K_M"
+    prompt = "请用100字介绍操作系统"; provider = "ollama"
+    deployment = "host"; server_parallel = 1
+    concurrency = @(1, 2, 4); repeats = 3; requests_per_round = 6
+  }
+} | ConvertTo-Json -Depth 6
+
+Invoke-RestMethod -Method Post http://127.0.0.1:8123/runs -Body $body -ContentType "application/json"
+```
+
+几点约定：
+
+- **同一时间只允许一个任务**，第二个请求返回 `409`。压测和别的任务抢同一张卡，数据就没有意义。
+- 配置非法返回 `422`，错误信息里带字段名。
+- 任务的目录、状态和历史记在 `results/runs.db`（SQLite）；结果文件本身仍是四个 JSON/CSV，可以脱离数据库单独使用。
+- 停止只在轮次边界生效：当前这一轮会跑完，已完成轮次写进 `rounds.json`，状态记为 `cancelled`。
+
 ## 测启动
 
 稳态扫描回答"跑起来以后有多快"，启动测量回答"从启动到能接受请求要多久、首个请求等了多久"。
