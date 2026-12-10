@@ -1,8 +1,10 @@
 import argparse
 import asyncio
+from pathlib import Path
 
 import httpx
 
+from .compare import format_comparison, load_sweep
 from .matrix import (
     MatrixConfig,
     plan_text,
@@ -51,8 +53,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "action",
-        choices=("preview", "run"),
-        help="preview the planned rounds, or execute them",
+        choices=("preview", "run", "compare"),
+        help="preview the planned rounds, execute them, or compare saved sweeps",
+    )
+
+    parser.add_argument(
+        "folders",
+        nargs="*",
+        metavar="SWEEP_DIR",
+        help="Saved sweep directories, used by the compare action.",
     )
 
     parser.add_argument("--name", default="local-sweep")
@@ -212,6 +221,10 @@ def main(argv=None) -> int:
 
     args = build_parser().parse_args(argv)
 
+    if args.action == "compare":
+
+        return compare_sweeps(args)
+
     try:
 
         config = build_config(args)
@@ -227,6 +240,31 @@ def main(argv=None) -> int:
         return 0
 
     asyncio.run(run(args, config))
+
+    return 0
+
+
+def compare_sweeps(args) -> int:
+    """Print the comparison table for the given sweep directories."""
+
+    if not args.folders:
+
+        raise SystemExit(
+            "compare needs at least one sweep directory"
+        )
+
+    try:
+
+        records = [
+            load_sweep(Path(folder))
+            for folder in args.folders
+        ]
+
+    except ValueError as error:
+
+        raise SystemExit(f"invalid sweep: {error}") from None
+
+    print(format_comparison(records))
 
     return 0
 
