@@ -492,8 +492,47 @@ Import-Csv "$dir/gpu.csv" | Select-Object -First 5 |
 | `done_reason` 为 `length` | 达到生成长度上限。已有文本且正常收到结束标记时仍可计为成功，回答可能被截断。 |
 | 无法运行 `nvidia-smi` | 先用单请求或 `local_benchmark.py` 测试推理服务。这两个入口不启动 GPU 采样。 |
 
-## 代码结构与后续方向
+## 代码结构
 
-[experiment.py](src/llm_bench/experiment.py) 管理预热、正式测试和监控生命周期。[runner.py](src/llm_bench/runner.py) 用信号量限制并发，[client.py](src/llm_bench/client.py) 读取流式响应，[metrics.py](src/llm_bench/metrics.py) 计算单请求延迟。[stats.py](src/llm_bench/stats.py) 汇总批次结果，[monitoring/](src/llm_bench/monitoring/) 采集 GPU 数据，[storage.py](src/llm_bench/storage.py) 保存实验文件。
+一次扫描的调用链：
 
-后续计划支持多组参数自动测试、重复实验对比和 GPU 趋势图，再逐步加入 Web 界面与远程服务器资源采集。当前版本通过 Python 示例配置和运行实验。
+```
+配置（CLI / YAML / 表单）
+  → 校验与展开轮次        matrix.py
+  → 发请求、解析流        client.py      ← 计时 metrics.py
+  → 限并发、记时间轴      runner.py
+  → 采 GPU、拍环境        monitoring/ · environment.py
+  → 逐轮聚合、算 goodput  aggregate.py · stats.py
+  → 落盘与报告            storage.py · report.py
+```
+
+| 模块 | 职责 |
+| --- | --- |
+| `client.py` | 一次请求：Ollama 原生接口与 OpenAI 兼容接口，解析流、统一失败分类、记录逐请求时间轴 |
+| `metrics.py` | 纯计时：TTFT、TPOT、客户端总耗时、文本块间隔分位数 |
+| `runner.py` | 一个批次：信号量限并发、保留派发顺序、记录批次实际经过时间 |
+| `experiment.py` | 单轮实验：预热 + 正式 + 监控的完整生命周期（v0.2.0 的入口，保持可用） |
+| `matrix.py` | 并发扫描：展开轮次、按重复轮换顺序、逐轮采样、可中途停止 |
+| `campaign.py` | 多部署矩阵：同一负载串到多个目标，每个目标独立落盘 |
+| `aggregate.py` | 跨轮聚合：按并发度取中位数/极值，计算 goodput |
+| `stats.py` | 单批统计：成功率、吞吐、分位数（最近秩法） |
+| `startup.py` | 启动测量：就绪时间、首字、服务端自报加载耗时、冷热判定 |
+| `environment.py` | 机器与服务快照：GPU、驱动、模型驻留、主机负载 |
+| `monitoring/` | `nvidia-smi` 采样与解析 |
+| `storage.py` / `store.py` | 结果文件（JSON/CSV）与任务索引（SQLite） |
+| `api.py` | HTTP 接口：建任务、查进度、停止、摘要、报告、对照 |
+| `report.py` | 自包含 HTML 报告：内联 SVG 图表，无脚本无外链 |
+| `config_file.py` | YAML 配置（同时接受设计稿的嵌套写法与扁平写法） |
+| `launcher.py` | 一键启动：检查或启动推理服务、起界面、开浏览器、只关自己起的进程 |
+| `compare.py` | 多任务对照与不可比因素披露 |
+| `__main__.py` | 命令行入口（`launch` / `serve` / `preview` / `run` / `startup` / `compare`） |
+| `tools/plot_sweep.py` | 独立画图脚本：吞吐、TTFT/TPOT、延迟分位数、请求时间轴叠加 GPU 利用率 |
+
+## 还没做的
+
+| 项 | 说明 |
+| --- | --- |
+| **远程服务器资源采集** | 目前只采运行脚本这台机器。指向远端地址时，报告会标注网络路径，但不声称对方的 GPU 数据 |
+| 跨任务的 GPU 趋势汇总 | 单次扫描内可以按轮画利用率曲线；还没有把多次实验的 GPU 曲线并到一张时间轴上 |
+| Vue 迁移 | 故意没有做，触发条件写在上面"为什么不用 Vue 3 + Vite"一节 |
+| 原始数据发布 | `results/` 不在仓库里，实验数据目前只在本机 |
