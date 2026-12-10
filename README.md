@@ -129,6 +129,49 @@ $LASTEXITCODE
 
 两条协议记录同一套客户端指标，差别在服务端字段：Ollama 会返回加载、输入处理和输出生成耗时，OpenAI 兼容接口通常不提供，对应字段留 `null`。token 计数取自服务端 `usage`，缓存命中取 `prompt_tokens_details.cached_tokens`，缺失留空、真实的 0 保留为 0。
 
+## 跑 45 轮矩阵（多部署）
+
+一次扫描只对一个服务，所以"宿主机 vs 两种容器"是三组扫描。矩阵任务把同一套工作负载串到多个目标上跑：
+
+```
+3 个部署目标 × 5 档并发 × 3 次重复 = 45 轮
+```
+
+界面里把任务类型选成"45 轮矩阵（多部署）"，或在地址后加 `?kind=campaign`；每行填一个目标的部署标签和服务地址，下面会实时算出总轮数。命令行与接口等价：
+
+```json
+{
+  "kind": "campaign",
+  "config": {
+    "name": "colossus",
+    "model": "qwen2.5:7b-instruct-q4_K_M",
+    "prompt": "请用300字左右介绍计算机操作系统的主要功能。",
+    "provider": "ollama",
+    "server_parallel": 2,
+    "concurrency": [1, 2, 4, 8, 16],
+    "repeats": 3,
+    "requests_per_round": 16,
+    "warmup_per_round": 1,
+    "slo": { "ttft_ms": 1000, "tpot_ms": 50 },
+    "targets": [
+      { "deployment": "host", "base_url": "http://127.0.0.1:8000" },
+      { "deployment": "docker-host", "base_url": "http://127.0.0.1:8001" },
+      { "deployment": "docker-bridge", "base_url": "http://127.0.0.1:8002" }
+    ]
+  }
+}
+```
+
+行为约定：
+
+- **每轮请求数必须不小于最高并发档位**（默认 16），否则第一轮就装不下。
+- 每个目标跑完立刻落盘到 `results/campaign_*/` 下的一个独立 `sweep_*` 目录，**中途失败或停止不会丢掉已完成的组**。
+- 顶层 `campaign.json` 在开跑前就写好，每完成一个目标重写一次，含计划轮数、已完成轮数与各组摘要；`finished: false` 表示被中途停止。
+- 每个目标同时登记为一条独立的扫描记录，因此**对照、单目标报告、summary 都能直接用**，不用手工找目录。
+- 进度按全部 45 轮计（`rounds_done / rounds_total`），停止在当前轮结束后生效。
+
+耗时参考：本机单轮 16 条请求约 100 秒，45 轮接近 75 分钟。放到 3090 上会短很多，但仍是长任务——建议先跑 2 档 × 1 次重复确认配置无误，再开全量。
+
 ## 用 YAML 写一次实验
 
 CLI 参数够用，但一次完整实验会到十来个，写成文件更好核对。`--config` 接受设计稿里那种嵌套写法，也接受扁平写法。

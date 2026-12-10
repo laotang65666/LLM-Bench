@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .campaign import CampaignConfig, run_campaign
 from .compare import (
     concurrency_levels,
     describe_differences,
@@ -34,7 +35,7 @@ DEFAULT_URLS = {
 class RunRequest(BaseModel):
     """What the caller asks the service to run."""
 
-    kind: Literal["sweep", "startup"]
+    kind: Literal["sweep", "startup", "campaign"]
 
     config: dict
 
@@ -53,6 +54,10 @@ def build_config(kind: str, data: dict):
 
         return MatrixConfig(**data)
 
+    if kind == "campaign":
+
+        return CampaignConfig(**data)
+
     return StartupConfig(**data)
 
 
@@ -62,6 +67,10 @@ def rounds_for(kind: str, config) -> int:
     if kind == "sweep":
 
         return len(plan_rounds(config))
+
+    if kind == "campaign":
+
+        return config.total_rounds()
 
     return 1
 
@@ -122,28 +131,74 @@ def create_app(
 
         try:
 
-            async with make_client(base_url) as client:
+            def report(done, total):
 
-                if kind == "sweep":
+                store.update(
+                    run_id,
+                    rounds_done=done,
+                    rounds_total=total,
+                )
 
-                    result = await run_matrix(
-                        client,
-                        config,
-                        progress=lambda done, total: store.update(
-                            run_id,
-                            rounds_done=done,
-                            rounds_total=total,
+            if kind == "campaign":
+
+                campaign = await run_campaign(
+                    make_client,
+                    config,
+                    root=results_dir,
+                    progress=report,
+                    stop=stop,
+                )
+
+                folder = campaign.parent
+
+                cancelled = campaign.cancelled
+
+                # Each target is a real sweep: index it so the comparison,
+                # the summary and the report all work on it directly.
+                for entry in campaign.entries:
+
+                    child = store.create(
+                        kind="sweep",
+                        name=entry.result.config.name,
+                        config=asdict_config(
+                            campaign.config.matrix_config(entry.target)
                         ),
-                        stop=stop,
+                        base_url=entry.target.base_url,
+                        rounds_total=len(entry.result.rounds),
                     )
 
-                    folder = save_matrix(result, results_dir)
+                    store.update(
+                        child,
+                        status="completed",
+                        started_at=entry.result.started_at,
+                        ended_at=entry.result.ended_at,
+                        rounds_done=len(entry.result.rounds),
+                        rounds_total=len(entry.result.rounds),
+                        folder=str(entry.folder),
+                    )
 
-                else:
+            else:
 
-                    result = await measure_startup(client, config)
+                async with make_client(base_url) as client:
 
-                    folder = save_startup(result, results_dir)
+                    if kind == "sweep":
+
+                        result = await run_matrix(
+                            client,
+                            config,
+                            progress=report,
+                            stop=stop,
+                        )
+
+                        folder = save_matrix(result, results_dir)
+
+                    else:
+
+                        result = await measure_startup(client, config)
+
+                        folder = save_startup(result, results_dir)
+
+                cancelled = stop.is_set()
 
         except Exception as error:  # noqa: BLE001 - reported to the caller
 
@@ -160,7 +215,7 @@ def create_app(
 
         store.update(
             run_id,
-            status="cancelled" if stop.is_set() else "completed",
+            status="cancelled" if cancelled else "completed",
             folder=str(folder),
             ended_at=_now(),
         )
@@ -207,7 +262,7 @@ def create_app(
 
         base_url = payload.base_url or DEFAULT_URLS.get(provider, "")
 
-        if not base_url:
+        if not base_url and payload.kind != "campaign":
 
             raise HTTPException(
                 status_code=422,
@@ -296,11 +351,10 @@ def create_app(
 
         folder = Path(run["folder"])
 
-        name = (
-            "summary.json"
-            if run["kind"] == "sweep"
-            else "startup.json"
-        )
+        name = {
+            "sweep": "summary.json",
+            "startup": "startup.json",
+        }.get(run["kind"], "campaign.json")
 
         path = folder / name
 
@@ -322,6 +376,14 @@ def create_app(
         if run is None:
 
             raise HTTPException(status_code=404, detail="run not found")
+
+        if run["kind"] == "campaign":
+
+            raise HTTPException(
+                status_code=422,
+                detail="a campaign holds several sweeps; export one of its "
+                "sweep folders, or compare them with /compare",
+            )
 
         if not run["folder"]:
 

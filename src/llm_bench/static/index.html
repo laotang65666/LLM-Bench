@@ -50,6 +50,7 @@
   }
   .form-grid { display: grid; gap: 0.9rem; }
   .pair2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+  .target-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 0.4rem; margin-bottom: 0.4rem; }
   .charts {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
@@ -132,6 +133,7 @@
           <select id="kind">
             <option value="sweep">并发扫描 sweep</option>
             <option value="startup">启动测量 startup</option>
+            <option value="campaign">45 轮矩阵（多部署）</option>
           </select>
         </label>
         <div class="pair2">
@@ -165,6 +167,23 @@
           <label class="field"><span>TTFT 目标 ms</span><input id="ttft_slo" type="number" min="1" placeholder="1000"></label>
           <label class="field"><span>TPOT 目标 ms</span><input id="tpot_slo" type="number" min="1" placeholder="50"></label>
         </div>
+        <div class="campaign-only" hidden>
+          <label class="field"><span>部署目标（每个目标跑一遍同一套并发档位）</span></label>
+          <div class="target-row">
+            <input data-target="deployment" value="host" aria-label="部署标签">
+            <input data-target="base_url" value="http://127.0.0.1:11434" aria-label="服务地址">
+          </div>
+          <div class="target-row">
+            <input data-target="deployment" value="docker-host">
+            <input data-target="base_url" value="http://127.0.0.1:11434">
+          </div>
+          <div class="target-row">
+            <input data-target="deployment" value="docker-bridge">
+            <input data-target="base_url" value="http://127.0.0.1:11434">
+          </div>
+          <p class="ef-field" id="campaign-plan"></p>
+        </div>
+
         <label class="startup-only field" hidden><span>冷启动</span>
           <span class="ef-field"><input id="unload_first" type="checkbox"> 先卸载模型再测量</span>
         </label>
@@ -273,6 +292,22 @@ function buildConfig() {
     return common;
   }
 
+  if (kind === "campaign") {
+    common.name = "matrix-" + new Date().toISOString().slice(11, 19);
+    common.concurrency = levels($("concurrency").value);
+    common.repeats = parseInt($("repeats").value, 10);
+    common.requests_per_round = parseInt($("requests").value, 10);
+    common.warmup_per_round = parseInt($("warmup").value, 10);
+    common.targets = readTargets();
+    attachSlo(common);
+    if (common.targets.length < 1) throw new Error("至少填一个部署目标");
+    const highest = Math.max(...common.concurrency);
+    if (common.requests_per_round < highest) {
+      throw new Error(`每轮请求数要 ≥ 最高并发档位 ${highest}`);
+    }
+    return common;
+  }
+
   common.name = "ui-" + new Date().toISOString().slice(11, 19);
   common.concurrency = levels($("concurrency").value);
   common.repeats = parseInt($("repeats").value, 10);
@@ -286,6 +321,31 @@ function buildConfig() {
     common.slo = { ttft_ms: parseFloat(ttft), tpot_ms: parseFloat(tpot) };
   }
   return common;
+}
+
+function readTargets() {
+  const rows = [...document.querySelectorAll('.target-row')];
+  return rows.map((row) => ({
+    deployment: row.querySelector('[data-target="deployment"]').value.trim(),
+    base_url: row.querySelector('[data-target="base_url"]').value.trim(),
+  })).filter((target) => target.deployment && target.base_url);
+}
+
+function updateCampaignPlan() {
+  const box = $("campaign-plan");
+  if (!box) return;
+  const count = readTargets().length;
+  const levelCount = levels($("concurrency").value).length;
+  const repeats = parseInt($("repeats").value, 10) || 0;
+  box.textContent = `${count} 个目标 × ${levelCount} 档并发 × ${repeats} 次重复 = ${count * levelCount * repeats} 轮`;
+}
+
+function attachSlo(common) {
+  const ttft = $("ttft_slo").value.trim();
+  const tpot = $("tpot_slo").value.trim();
+  if (!ttft && !tpot) return;
+  if (!ttft || !tpot) throw new Error("goodput 需要同时填 TTFT 与 TPOT 目标");
+  common.slo = { ttft_ms: parseFloat(ttft), tpot_ms: parseFloat(tpot) };
 }
 
 function notice(text) {
@@ -518,6 +578,36 @@ function groupTable(groups) {
     <tbody>${rows}</tbody></table>`;
 }
 
+function campaignTable(summary) {
+  const targets = summary.targets || [];
+  const rows = targets.map((target) => {
+    const groups = target.groups || [];
+    const high = groups[groups.length - 1];
+    const folder = String(target.folder || "").split(/[\\/]/).pop();
+    return `<tr>
+      <td>${esc(target.deployment)}</td>
+      <td class="num">${target.rounds}</td>
+      <td class="num">${target.successful_requests}/${target.total_requests}</td>
+      <td class="num">${high ? fmt(high.output_tokens_per_second.median, 1) : "—"}</td>
+      <td class="num">${high ? fmt(high.ttft_mean_ms.median, 0) : "—"}</td>
+      <td class="ef-field">${esc(folder)}</td>
+    </tr>`;
+  }).join("");
+
+  const planned = summary.planned_rounds || 0;
+  const done = targets.reduce((sum, target) => sum + target.rounds, 0);
+
+  return `<p class="ef-field" style="margin-top:1rem">
+      计划 ${planned} 轮，已完成 ${done} 轮；每个目标是一次独立扫描，
+      可在上方记录里勾选两条做对照
+    </p>
+    <table class="ef-table" style="margin-top:.5rem">
+      <thead><tr><th>部署</th><th class="num">轮次</th><th class="num">成功</th>
+      <th class="num">最高档吞吐 tok/s</th><th class="num">最高档 TTFT ms</th>
+      <th>目录</th></tr></thead>
+      <tbody>${rows}</tbody></table>`;
+}
+
 function startupLedger(summary) {
   const rows = [
     ["冷启动", summary.cold === null ? "未知" : (summary.cold ? "是" : "否")],
@@ -539,6 +629,7 @@ async function refreshDetail() {
   $("detail-title").textContent = `${run.kind} · ${run.name}`;
   $("detail-progress").textContent = `${run.rounds_done} / ${run.rounds_total}`;
   $("stop").disabled = !(run.status === "queued" || run.status === "running");
+  $("export").disabled = run.kind === "campaign";
 
   const folder = run.folder ? run.folder.split(/[\\/]/).pop() : "—";
   $("detail-meta").innerHTML = `
@@ -569,6 +660,14 @@ async function refreshDetail() {
           ? `TTFT ≤ ${gp.ttft_ms} ms`
           : "未设目标";
       }
+    } else if (run.kind === "campaign") {
+      $("chart-throughput").parentElement.hidden = true;
+      $("chart-latency").parentElement.hidden = true;
+      $("groups").innerHTML = campaignTable(summary);
+      setFig("fig-tps", "—");
+      setFig("fig-ttft", "—");
+      setFig("fig-gp", "—");
+      $("fig-gp-note").textContent = "多目标";
     } else {
       $("groups").innerHTML = startupLedger(summary);
       $("chart-throughput").parentElement.hidden = true;
@@ -636,12 +735,27 @@ async function runCompare() {
 }
 
 function syncKind() {
-  const startup = $("kind").value === "startup";
+  const kind = $("kind").value;
+  const startup = kind === "startup";
+  const campaignRun = kind === "campaign";
   document.querySelectorAll(".sweep-only").forEach((el) => { el.hidden = startup; });
   document.querySelectorAll(".startup-only").forEach((el) => { el.hidden = !startup; });
+  document.querySelectorAll(".campaign-only").forEach((el) => { el.hidden = !campaignRun; });
+  if (campaignRun) {
+    $("concurrency").value = "1,2,4,8,16";
+    $("repeats").value = "3";
+    if (parseInt($("requests").value, 10) < 16) $("requests").value = "16";
+    updateCampaignPlan();
+  }
 }
 
 $("kind").addEventListener("change", syncKind);
+["concurrency", "repeats"].forEach((id) => {
+  $(id).addEventListener("input", updateCampaignPlan);
+});
+document.querySelectorAll(".target-row input").forEach((input) => {
+  input.addEventListener("input", updateCampaignPlan);
+});
 $("submit").addEventListener("click", submit);
 $("stop").addEventListener("click", stop);
 $("export").addEventListener("click", () => {
@@ -659,6 +773,13 @@ new MutationObserver(() => {
 }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
 syncKind();
+
+// ?kind=campaign opens the form ready for a matrix run
+const askedKind = new URLSearchParams(location.search).get("kind");
+if (askedKind && ["sweep", "startup", "campaign"].includes(askedKind)) {
+  $("kind").value = askedKind;
+  syncKind();
+}
 
 const linkedParam = new URLSearchParams(location.search).get("compare");
 const linkedIds = linkedParam

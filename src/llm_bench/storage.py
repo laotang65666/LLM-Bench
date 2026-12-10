@@ -44,8 +44,9 @@ def create_experiment_dir(
 def save_json(
     path: Path,
     data: dict | list,
+    overwrite: bool = False,
 ) -> None:
-    """Save JSON data without overwriting existing files."""
+    """Save JSON data, refusing to overwrite unless asked to."""
 
     # Serialize before creating the file
     text = json.dumps(
@@ -55,8 +56,10 @@ def save_json(
         allow_nan=False,
     )
 
-    # Create a new file exclusively
-    with path.open("x", encoding="utf-8") as f:
+    # Create a new file exclusively unless a caller maintains the file
+    mode = "w" if overwrite else "x"
+
+    with path.open(mode, encoding="utf-8") as f:
         f.write(text + "\n")
 
 

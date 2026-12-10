@@ -623,3 +623,130 @@ def test_report_for_startup(app):
 
     # A startup report carries a ledger, not a concurrency table
     assert "各并发档位" not in body
+
+def test_campaign_registers_each_target(app):
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "campaign",
+                "config": {
+                    "name": "matrix",
+                    "model": MODEL,
+                    "prompt": "hello",
+                    "concurrency": (1,),
+                    "repeats": 1,
+                    "requests_per_round": 1,
+                    "warmup_per_round": 0,
+                    "targets": [
+                        {"deployment": "host", "base_url": "http://a"},
+                        {"deployment": "docker-host", "base_url": "http://b"},
+                    ],
+                },
+            },
+        )
+
+        assert created.status_code == 201
+
+        run_id = created.json()["id"]
+
+        done = await wait_for(app, run_id, {"completed"})
+
+        summary = await call(app, "GET", f"/runs/{run_id}/summary")
+
+        listing = await call(app, "GET", "/runs")
+
+        return created.json(), done, summary, listing.json()
+
+    created, done, summary, runs = asyncio.run(run())
+
+    assert created["rounds_total"] == 2
+
+    assert done["rounds_done"] == 2
+
+    manifest = summary.json()
+
+    assert manifest["planned_rounds"] == 2
+
+    assert [target["deployment"] for target in manifest["targets"]] == [
+        "host",
+        "docker-host",
+    ]
+
+    # The campaign plus one index row per target
+    assert len(runs) == 3
+
+    children = [run for run in runs if run["kind"] == "sweep"]
+
+    assert len(children) == 2
+
+    assert all(
+        Path(child["folder"]).parent == Path(done["folder"])
+        for child in children
+    )
+
+
+def test_campaign_needs_no_base_url(app):
+
+    async def run():
+
+        return await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "campaign",
+                "config": {
+                    "name": "matrix",
+                    "model": MODEL,
+                    "prompt": "hello",
+                    "concurrency": (1,),
+                    "repeats": 1,
+                    "requests_per_round": 1,
+                    "warmup_per_round": 0,
+                    "targets": [{"deployment": "host", "base_url": "http://a"}],
+                },
+            },
+        )
+
+    assert asyncio.run(run()).status_code == 201
+
+
+def test_campaign_report_is_refused(app):
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "campaign",
+                "config": {
+                    "name": "matrix",
+                    "model": MODEL,
+                    "prompt": "hello",
+                    "concurrency": (1,),
+                    "repeats": 1,
+                    "requests_per_round": 1,
+                    "warmup_per_round": 0,
+                    "targets": [{"deployment": "host", "base_url": "http://a"}],
+                },
+            },
+        )
+
+        run_id = created.json()["id"]
+
+        await wait_for(app, run_id, {"completed"})
+
+        return await call(app, "GET", f"/runs/{run_id}/report")
+
+    response = asyncio.run(run())
+
+    assert response.status_code == 422
+
+    assert "several sweeps" in response.json()["detail"]
