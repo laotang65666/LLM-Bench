@@ -128,9 +128,12 @@ def test_announce_warns_about_a_missing_model(capsys):
 
     output = capsys.readouterr().out
 
-    assert "没找到" in output
+    assert "没有" in output
 
-    assert "OLLAMA_MODELS" in output
+    # Both ways out must be spelled out
+    assert "--models-dir" in output
+
+    assert "--ollama-port" in output
 
 
 def test_announce_warns_about_an_empty_service(capsys):

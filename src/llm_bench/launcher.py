@@ -169,8 +169,17 @@ def announce(config: LauncherConfig, models: list[str] | None) -> None:
         if not any(config.model.split(":")[0] in name for name in models):
 
             print(
-                f"  ⚠ 没找到 {config.model}："
-                "如果是自己起的 Ollama，检查 OLLAMA_MODELS 是否指向权重目录"
+                f"  ⚠ 这个服务里没有 {config.model}。两种处理："
+            )
+
+            print(
+                "    · 想用本命令启动的实例：先停掉现有服务，再加 "
+                "--models-dir 指向权重目录重跑"
+            )
+
+            print(
+                "    · 想留着现有服务：换一个端口，例如 "
+                f"--ollama-port {config.ollama_port + 1}"
             )
 
     elif models == []:

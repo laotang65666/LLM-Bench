@@ -49,6 +49,9 @@ class RequestResult:
     itl_p95_ms: float | None = None
     itl_max_ms: float | None = None
 
+    # What the transport said, when it said anything
+    error_detail: str | None = None
+
     # Protocol and timeline metadata
     provider: str | None = None
     request_id: int | None = None
@@ -104,6 +107,34 @@ def completions_path(base_url: str | None = None) -> str:
     return versioned_path(base_url, OPENAI_CHAT_PATH)
 
 
+def _status_detail(error: httpx.HTTPStatusError) -> str:
+    """
+    Status code plus as much of the response body as is readable.
+
+    A bare ``http_error`` sends the reader to the server log. The status and
+    Ollama's message ("model not found") usually answer the question on the
+    spot.
+    """
+
+    response = error.response
+
+    detail = f"HTTP {response.status_code}"
+
+    try:
+
+        body = (response.text or "").strip()
+
+    except Exception:  # a stream that was never read cannot be decoded
+
+        body = ""
+
+    if body:
+
+        detail = f"{detail}: {body[:200]}"
+
+    return detail
+
+
 def _now_iso() -> str:
     """Return the current local time with an explicit UTC offset."""
 
@@ -136,7 +167,11 @@ class _Recorder:
 
         return (perf_counter() - self.start) * 1000
 
-    def failed(self, reason: str) -> RequestResult:
+    def failed(
+        self,
+        reason: str,
+        detail: str | None = None,
+    ) -> RequestResult:
         """Build a failure record that keeps the time already spent."""
 
         return RequestResult(
@@ -144,6 +179,7 @@ class _Recorder:
             provider=self.provider,
             timing=measure_timing(self.times, self.elapsed_ms(), None),
             error_type=reason,
+            error_detail=detail,
             text_chunks=len(self.times),
             last_text_ms=self.times[-1] if self.times else None,
             started_at=self.started_at,
@@ -262,8 +298,8 @@ async def run_inference(
                 timeout_s=timeout_s,
             )
 
-    except httpx.HTTPStatusError:
-        return recorder.failed("http_error")
+    except httpx.HTTPStatusError as error:
+        return recorder.failed("http_error", _status_detail(error))
 
     except (TimeoutError, httpx.TimeoutException):
         return recorder.failed("timeout")

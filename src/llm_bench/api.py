@@ -20,6 +20,7 @@ from .compare import (
     load_sweep,
 )
 from .matrix import MatrixConfig, plan_rounds, run_matrix
+from .environment import probe_service
 from .report import render_report
 from .startup import StartupConfig, measure_startup
 from .storage import save_matrix, save_startup
@@ -40,6 +41,9 @@ class RunRequest(BaseModel):
     config: dict
 
     base_url: str | None = None
+
+    # Ask the service whether it can serve the model before starting
+    probe: bool = True
 
     name: str | None = Field(
         default=None,
@@ -268,6 +272,38 @@ def create_app(
                 status_code=422,
                 detail="base_url is required for this provider",
             )
+
+        if payload.probe:
+
+            if payload.kind == "campaign":
+
+                targets = [
+                    (target.base_url, target.deployment)
+                    for target in config.targets
+                ]
+
+            else:
+
+                # One target: the label would only add noise to the message
+                targets = [(base_url, "")]
+
+            for url, label in targets:
+
+                problem = await target_problem(
+                    make_client,
+                    provider,
+                    url,
+                    config.model,
+                )
+
+                if problem:
+
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            f"{label}: {problem}" if label else problem
+                        ),
+                    )
 
         run_id = store.create(
             kind=payload.kind,
@@ -586,6 +622,52 @@ def _notes_zh(items: list[dict]) -> list[str]:
             )
 
     return notes
+
+
+async def target_problem(
+    make_client,
+    provider: str,
+    base_url: str,
+    model: str,
+    timeout_s: float = 4.0,
+) -> str | None:
+    """
+    Ask a service whether it can serve this model before a run starts.
+
+    A missing model fails on the first request anyway; asking first turns a
+    failed run into one clear message, and names the models that are there.
+
+    Returns:
+        A human readable problem, or None when the service looks usable.
+    """
+
+    async with make_client(base_url) as client:
+
+        probe = await probe_service(client, provider, timeout_s=timeout_s)
+
+    if not probe.get("reachable"):
+
+        reason = probe.get("models_error") or "连接失败"
+
+        return f"{base_url} 没有应答（{reason}）"
+
+    names = probe.get("models") or []
+
+    if not names:
+
+        return f"{base_url} 上没有任何模型"
+
+    # Ollama omits the implicit ":latest" tag, so compare the bare names
+    wanted = model.split(":")[0]
+
+    if any(wanted in name for name in names):
+
+        return None
+
+    return (
+        f"{base_url} 上没有 {model}；现有：{', '.join(names)}。"
+        "如果是自己起的 Ollama，检查 OLLAMA_MODELS 是否指向权重目录"
+    )
 
 
 def _metric(group: dict, name: str):

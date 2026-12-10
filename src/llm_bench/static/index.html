@@ -419,6 +419,7 @@ async function refreshRuns() {
       <div>
         <div>${esc(run.name)} ${stateTag(run.status)}</div>
         <div class="meta"><span>${run.kind}</span><span>${run.rounds_done} / ${run.rounds_total}</span><span>${when}</span></div>
+        ${run.error ? `<div class="ef-field warn">${esc(run.error)}</div>` : ""}
       </div>
       <div class="acts">
         <label class="ef-field"><input type="checkbox" data-pick="${run.id}"${picked.has(run.id) ? " checked" : ""}> 对比</label>

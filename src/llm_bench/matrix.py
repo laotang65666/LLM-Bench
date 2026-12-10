@@ -393,6 +393,11 @@ async def _run_round(
 
                     raise RuntimeError(
                         f"Warmup failed: {request.error_type}"
+                        + (
+                            f" ({request.error_detail})"
+                            if request.error_detail
+                            else ""
+                        )
                     )
 
         # Formal stage at the planned concurrency

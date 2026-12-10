@@ -750,3 +750,123 @@ def test_campaign_report_is_refused(app):
     assert response.status_code == 422
 
     assert "several sweeps" in response.json()["detail"]
+
+
+def app_with_models(tmp_path, models):
+
+    handler = make_handler()
+
+    def tagged(request):
+
+        if request.url.path == "/api/tags":
+
+            return httpx.Response(
+                200,
+                json={"models": [{"name": name} for name in models]},
+            )
+
+        return handler(request)
+
+    return create_app(
+        results_dir=tmp_path / "results",
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(tagged),
+        ),
+    )
+
+
+def test_missing_model_is_refused_before_the_run(tmp_path):
+    """The service is up but lacks the model: say so instead of running."""
+
+    app = app_with_models(tmp_path, ["bge-m3:latest"])
+
+    async def run():
+
+        return await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(),
+                "base_url": "http://stub",
+            },
+        )
+
+    response = asyncio.run(run())
+
+    assert response.status_code == 422
+
+    detail = response.json()["detail"]
+
+    assert "qwen2.5:7b" in detail
+
+    assert "bge-m3:latest" in detail
+
+    assert "OLLAMA_MODELS" in detail
+
+
+def test_probe_can_be_switched_off(tmp_path):
+
+    app = app_with_models(tmp_path, ["someother:1b"])
+
+    async def run():
+
+        created = await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(),
+                "base_url": "http://stub",
+                "probe": False,
+            },
+        )
+
+        assert created.status_code == 201
+
+        return await wait_for(
+            app,
+            created.json()["id"],
+            {"completed", "failed"},
+        )
+
+    # The run is allowed to start and then fails on its own terms
+    assert asyncio.run(run())["status"] in {"completed", "failed"}
+
+
+def test_unreachable_service_is_refused(tmp_path):
+    """No answer at all is also worth saying before a 45 round run."""
+
+    def dead(request):
+
+        raise httpx.ConnectError("refused", request=request)
+
+    app = create_app(
+        results_dir=tmp_path / "results",
+        client_factory=lambda base_url: httpx.AsyncClient(
+            base_url=base_url,
+            transport=httpx.MockTransport(dead),
+        ),
+    )
+
+    async def run():
+
+        return await call(
+            app,
+            "POST",
+            "/runs",
+            json={
+                "kind": "sweep",
+                "config": sweep_config(),
+                "base_url": "http://stub",
+            },
+        )
+
+    response = asyncio.run(run())
+
+    assert response.status_code == 422
+
+    assert "没有应答" in response.json()["detail"]
